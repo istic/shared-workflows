@@ -82,23 +82,33 @@ jobs:
       id-token: write
     # with:
     #   use_claude_app: true
+    #   use_static_credentials: true  # instead of federation
 ```
 
 | Input | Default | Notes |
 | --- | --- | --- |
 | `model` | `""` | Empty uses the action's default model. |
 | `use_claude_app` | `false` | Post as the Claude GitHub App (must be installed on the repo/org) instead of `github-actions[bot]`. |
-| `anthropic_federation_rule_id` | `fdrl_019Md9uK8RgTPq7VcHXjShrE` | Workload identity federation rule (`fdrl_...`). When set, the workflow's GitHub OIDC token (a JWT) is exchanged for Anthropic credentials, so no stored secret is needed. Static secrets are ignored. Requires `anthropic_organization_id`. |
-| `anthropic_organization_id` | `9e9423c5-d4d0-43b3-81e5-787a1705035a` | Anthropic organization UUID, for federation. |
-| `anthropic_service_account_id` | `svac_01Gtn5DeY92M2EFQMB1uPXgY` | Service account (`svac_...`) the federated token acts as. Optional. |
-| `anthropic_workspace_id` | `wrkspc_017Jzpy83tVkLVzowzeXS4EZ` | Workspace (`wrkspc_...`). Optional if the rule targets a single workspace. |
+| `use_static_credentials` | `false` | Authenticate with the `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` secret instead of federation. |
+| `anthropic_federation_rule_id` | `""` | Federation rule (`fdrl_...`). Empty uses the `ANTHROPIC_FEDERATION_RULE_ID` variable, then the shared default. |
+| `anthropic_organization_id` | `""` | Anthropic organization UUID. Empty uses `ANTHROPIC_ORGANIZATION_ID`, then the shared default. |
+| `anthropic_service_account_id` | `""` | Service account (`svac_...`) the token acts as. Empty uses `ANTHROPIC_SERVICE_ACCOUNT_ID`, then the shared default **only if** the rule and org are also the shared ones. |
+| `anthropic_workspace_id` | `""` | Workspace (`wrkspc_...`). Same fallback as the service account, via `ANTHROPIC_WORKSPACE_ID`. |
 
-Federation is on by default using the shared rule above, so callers need no extra config. To use a static secret instead, pass `anthropic_federation_rule_id: ""` and `anthropic_organization_id: ""`. Federation is set up in the Claude Console under Settings → Workload identity: register `https://token.actions.githubusercontent.com` as an issuer, create a service account, and create a rule whose subject matches `repo:<owner>/<repo>:`. The rule's audience must match the default `https://api.anthropic.com`.
+### Authentication
+
+Workload identity federation is the default: the job's GitHub OIDC token (a JWT) is exchanged for short-lived Anthropic credentials, so no stored secret is needed and callers need no extra config. This is why `id-token: write` is always required.
+
+Each federation ID resolves as **input → Actions variable → shared default**. The variables are read from the caller, so an org-level variable (`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, and optionally `ANTHROPIC_SERVICE_ACCOUNT_ID` / `ANTHROPIC_WORKSPACE_ID`) points every repo in the org at its own rule with no per-repo config. Personal accounts have no account-level variables and use the shared default. If you use your own rule, set the service account and workspace too if it needs them; the shared ones are never sent with a custom rule or org.
+
+To use a static secret instead, pass `use_static_credentials: true` and provide `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. Without it, static secrets are ignored (the job warns), because the action would otherwise prefer them over federation. The job logs which auth mode it used.
+
+Federation is configured in the Claude Console (workload identity settings): register `https://token.actions.githubusercontent.com` as an issuer, create a service account, and create a rule. The rule must match on the OIDC subject, e.g. `repo:<owner>/<repo>:*` or `repo:<owner>/*`, not only on the called workflow, or any repo that can call this workflow could mint credentials. The rule's audience must match the action's default, `https://api.anthropic.com` (this workflow has no audience input). Under federation the action skips its inline-comment classification, so inline comments are posted unfiltered.
 
 | Secret | Notes |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | Provide this, `CLAUDE_CODE_OAUTH_TOKEN`, **or** the federation inputs. The job fails early if none is set. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | Claude subscription token. |
+| `ANTHROPIC_API_KEY` | Only used with `use_static_credentials`. Provide this or `CLAUDE_CODE_OAUTH_TOKEN`; the job fails early if neither is set in that mode. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude subscription token. Only used with `use_static_credentials`. |
 
 ## auto-rebase-dependabot
 

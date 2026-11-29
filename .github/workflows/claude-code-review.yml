@@ -13,12 +13,18 @@ name: "[Review] Claude Code"
 #         contents: read
 #         pull-requests: write
 #         issues: read
-#         id-token: write   # required by this workflow even when use_claude_app is false
+#         id-token: write   # always required: federation (the default) and use_claude_app both use OIDC
 #       # with:
 #       #   use_claude_app: true   # post as the Claude GitHub App instead of github-actions[bot]
-#       #   # Federation (no stored secret) is the default. Override the IDs to use your own
-#       #   # rule, or set anthropic_federation_rule_id: "" and anthropic_organization_id: ""
-#       #   # to use ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN instead.
+#       #   use_static_credentials: true   # use ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN, not federation
+#
+# Authentication is workload identity federation by default: the job's GitHub OIDC
+# token (a JWT) is exchanged for Anthropic credentials, so no stored secret is needed.
+# Each federation ID resolves as: input, then the caller's Actions variable
+# (ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID, ANTHROPIC_SERVICE_ACCOUNT_ID,
+# ANTHROPIC_WORKSPACE_ID; org-level variables work), then the built-in shared defaults.
+# The built-in service account and workspace apply only with the built-in rule and org;
+# a custom rule must supply its own service account / workspace if it needs them.
 #
 # Add `opened` to the types to also review PRs that are opened non-draft.
 
@@ -30,31 +36,35 @@ on:
         type: string
         default: ""
       use_claude_app:
-        description: "Post as the Claude GitHub App (must be installed on the repo/org) instead of github-actions[bot]. Callers must grant id-token: write."
+        description: "Post as the Claude GitHub App (must be installed on the repo/org) instead of github-actions[bot]."
+        type: boolean
+        default: false
+      use_static_credentials:
+        description: "Authenticate with the ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN secret instead of workload identity federation (the default)."
         type: boolean
         default: false
       anthropic_federation_rule_id:
-        description: "Workload identity federation rule ID (fdrl_...). With anthropic_organization_id, authenticates using the GitHub OIDC token (a JWT) instead of a static key. Static secrets are ignored when this is set. Defaults to the shared rule; pass an empty string to use a static secret instead."
+        description: "Federation rule ID (fdrl_...). Empty falls back to the ANTHROPIC_FEDERATION_RULE_ID variable, then the shared default. Ignored with use_static_credentials."
         type: string
-        default: "fdrl_019Md9uK8RgTPq7VcHXjShrE"
+        default: ""
       anthropic_organization_id:
-        description: "Anthropic organization UUID, used for workload identity federation."
+        description: "Anthropic organization UUID. Empty falls back to the ANTHROPIC_ORGANIZATION_ID variable, then the shared default. Ignored with use_static_credentials."
         type: string
-        default: "9e9423c5-d4d0-43b3-81e5-787a1705035a"
+        default: ""
       anthropic_service_account_id:
-        description: "Service account ID (svac_...) the federated token acts as. Optional."
+        description: "Service account ID (svac_...) the federated token acts as. Empty falls back to the ANTHROPIC_SERVICE_ACCOUNT_ID variable, then the shared default (only with the shared rule and org)."
         type: string
-        default: "svac_01Gtn5DeY92M2EFQMB1uPXgY"
+        default: ""
       anthropic_workspace_id:
-        description: "Workspace ID (wrkspc_...). Optional when the federation rule targets a single workspace."
+        description: "Workspace ID (wrkspc_...). Empty falls back to the ANTHROPIC_WORKSPACE_ID variable, then the shared default (only with the shared rule and org)."
         type: string
-        default: "wrkspc_017Jzpy83tVkLVzowzeXS4EZ"
+        default: ""
     secrets:
       ANTHROPIC_API_KEY:
-        description: "Anthropic API key. Provide this, CLAUDE_CODE_OAUTH_TOKEN, or the federation inputs."
+        description: "Anthropic API key. Only used with use_static_credentials; provide this or CLAUDE_CODE_OAUTH_TOKEN."
         required: false
       CLAUDE_CODE_OAUTH_TOKEN:
-        description: "Claude Code OAuth token (Pro/Max subscription). Provide this, ANTHROPIC_API_KEY, or the federation inputs."
+        description: "Claude Code OAuth token (Pro/Max subscription). Only used with use_static_credentials; provide this or ANTHROPIC_API_KEY."
         required: false
 
 jobs:
@@ -68,25 +78,86 @@ jobs:
       contents: read
       pull-requests: write
       issues: read
-      id-token: write # only used when use_claude_app is true, but permissions can't be conditional
+      id-token: write # OIDC for federation (default) and use_claude_app; permissions can't be conditional
 
     steps:
-      - name: Validate credentials
+      - name: Resolve credentials
+        id: auth
         env:
+          USE_STATIC: ${{ inputs.use_static_credentials }}
           API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          FEDERATION_RULE_ID: ${{ inputs.anthropic_federation_rule_id }}
-          ORGANIZATION_ID: ${{ inputs.anthropic_organization_id }}
+          IN_RULE: ${{ inputs.anthropic_federation_rule_id }}
+          IN_ORG: ${{ inputs.anthropic_organization_id }}
+          IN_SVAC: ${{ inputs.anthropic_service_account_id }}
+          IN_WRKSPC: ${{ inputs.anthropic_workspace_id }}
+          VAR_RULE: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          VAR_ORG: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          VAR_SVAC: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          VAR_WRKSPC: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
         run: |
-          if [ -n "$FEDERATION_RULE_ID" ] || [ -n "$ORGANIZATION_ID" ]; then
-            if [ -z "$FEDERATION_RULE_ID" ] || [ -z "$ORGANIZATION_ID" ]; then
-              echo "::error::Workload identity federation needs both anthropic_federation_rule_id and anthropic_organization_id."
+          trim() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"; printf '%s' "$v"; }
+
+          if [ "$USE_STATIC" = "true" ]; then
+            if [ -z "$API_KEY" ] && [ -z "$OAUTH_TOKEN" ]; then
+              echo "::error::use_static_credentials is set but neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN was provided. Pass one (or use 'secrets: inherit')."
               exit 1
             fi
-          elif [ -z "$API_KEY" ] && [ -z "$OAUTH_TOKEN" ]; then
-            echo "::error::No Anthropic credentials. Set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (repo/org secret, or 'secrets: inherit'), or pass the anthropic_federation_* inputs."
-            exit 1
+            echo "::notice::Auth mode: static credentials"
+            echo "mode=static" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          # Shared defaults (identifiers, not credentials).
+          DEFAULT_RULE="fdrl_019Md9uK8RgTPq7VcHXjShrE"
+          DEFAULT_ORG="9e9423c5-d4d0-43b3-81e5-787a1705035a"
+          DEFAULT_SVAC="svac_01Gtn5DeY92M2EFQMB1uPXgY"
+          DEFAULT_WRKSPC="wrkspc_017Jzpy83tVkLVzowzeXS4EZ"
+
+          in_rule=$(trim "$IN_RULE"); var_rule=$(trim "$VAR_RULE")
+          in_org=$(trim "$IN_ORG");   var_org=$(trim "$VAR_ORG")
+          rule=${in_rule:-${var_rule:-$DEFAULT_RULE}}
+          org=${in_org:-${var_org:-$DEFAULT_ORG}}
+          svac=$(trim "${IN_SVAC:-$VAR_SVAC}")
+          wrkspc=$(trim "${IN_WRKSPC:-$VAR_WRKSPC}")
+
+          # The shared service account/workspace belong to the shared rule and org only.
+          if [ "$rule" = "$DEFAULT_RULE" ] && [ "$org" = "$DEFAULT_ORG" ]; then
+            svac=${svac:-$DEFAULT_SVAC}
+            wrkspc=${wrkspc:-$DEFAULT_WRKSPC}
+          fi
+
+          fail=0
+          if ! [[ "$rule" =~ ^fdrl_[A-Za-z0-9]+$ ]]; then
+            echo "::error::Federation rule ID '$rule' is not of the form fdrl_...."; fail=1
+          fi
+          if ! [[ "$org" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::Organization ID '$org' is not a UUID."; fail=1
+          fi
+          if [ -n "$svac" ] && ! [[ "$svac" =~ ^svac_[A-Za-z0-9]+$ ]]; then
+            echo "::error::Service account ID '$svac' is not of the form svac_...."; fail=1
+          fi
+          if [ -n "$wrkspc" ] && ! [[ "$wrkspc" =~ ^wrkspc_[A-Za-z0-9]+$ ]]; then
+            echo "::error::Workspace ID '$wrkspc' is not of the form wrkspc_...."; fail=1
+          fi
+          if [ -z "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+            echo "::error::Workload identity federation needs an OIDC token. Grant 'id-token: write' in the calling job's permissions, or set use_static_credentials."
+            fail=1
+          fi
+          [ "$fail" -eq 0 ] || exit 1
+
+          if [ -n "$API_KEY" ] || [ -n "$OAUTH_TOKEN" ]; then
+            echo "::warning::A static Anthropic secret was provided but is ignored: federation is the default. Set use_static_credentials: true to use it."
+          fi
+
+          echo "::notice::Auth mode: workload identity federation (rule $rule)"
+          {
+            echo "mode=federation"
+            echo "rule_id=$rule"
+            echo "org_id=$org"
+            echo "service_account_id=$svac"
+            echo "workspace_id=$wrkspc"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v7
         with:
@@ -95,14 +166,14 @@ jobs:
       - name: Run Claude Code review
         uses: anthropics/claude-code-action@f3b070c88125d33dbae5653df5f143101d4ea9dc # v1.0.276
         with:
-          # Static credentials take precedence over federation in the action, so
-          # drop them when federation is configured (e.g. with `secrets: inherit`).
-          anthropic_api_key: ${{ inputs.anthropic_federation_rule_id == '' && secrets.ANTHROPIC_API_KEY || '' }}
-          claude_code_oauth_token: ${{ inputs.anthropic_federation_rule_id == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-          anthropic_federation_rule_id: ${{ inputs.anthropic_federation_rule_id }}
-          anthropic_organization_id: ${{ inputs.anthropic_organization_id }}
-          anthropic_service_account_id: ${{ inputs.anthropic_service_account_id }}
-          anthropic_workspace_id: ${{ inputs.anthropic_workspace_id }}
+          # The action prefers static credentials over federation, so only pass them
+          # in static mode (they would otherwise leak through `secrets: inherit`).
+          anthropic_api_key: ${{ steps.auth.outputs.mode == 'static' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.auth.outputs.mode == 'static' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          anthropic_federation_rule_id: ${{ steps.auth.outputs.rule_id }}
+          anthropic_organization_id: ${{ steps.auth.outputs.org_id }}
+          anthropic_service_account_id: ${{ steps.auth.outputs.service_account_id }}
+          anthropic_workspace_id: ${{ steps.auth.outputs.workspace_id }}
           # Empty token makes the action exchange OIDC for a Claude GitHub App token.
           # (Written as !x && a || '' because `x && '' || a` would fall through to a.)
           github_token: ${{ !inputs.use_claude_app && github.token || '' }}
