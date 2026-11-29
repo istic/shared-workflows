@@ -16,6 +16,10 @@ name: "[Review] Claude Code"
 #         id-token: write   # required by this workflow even when use_claude_app is false
 #       # with:
 #       #   use_claude_app: true   # post as the Claude GitHub App instead of github-actions[bot]
+#       #   # Or authenticate with workload identity federation (no stored secret):
+#       #   anthropic_federation_rule_id: fdrl_xxxxxxxxxxxx
+#       #   anthropic_organization_id: 00000000-0000-0000-0000-000000000000
+#       #   anthropic_service_account_id: svac_xxxxxxxxxxxx
 #
 # Add `opened` to the types to also review PRs that are opened non-draft.
 
@@ -30,12 +34,28 @@ on:
         description: "Post as the Claude GitHub App (must be installed on the repo/org) instead of github-actions[bot]. Callers must grant id-token: write."
         type: boolean
         default: false
+      anthropic_federation_rule_id:
+        description: "Workload identity federation rule ID (fdrl_...). With anthropic_organization_id, authenticates using the GitHub OIDC token (a JWT) instead of a static key. Static secrets are ignored when this is set."
+        type: string
+        default: ""
+      anthropic_organization_id:
+        description: "Anthropic organization UUID, used for workload identity federation."
+        type: string
+        default: ""
+      anthropic_service_account_id:
+        description: "Service account ID (svac_...) the federated token acts as. Optional."
+        type: string
+        default: ""
+      anthropic_workspace_id:
+        description: "Workspace ID (wrkspc_...). Optional when the federation rule targets a single workspace."
+        type: string
+        default: ""
     secrets:
       ANTHROPIC_API_KEY:
-        description: "Anthropic API key. Provide this or CLAUDE_CODE_OAUTH_TOKEN."
+        description: "Anthropic API key. Provide this, CLAUDE_CODE_OAUTH_TOKEN, or the federation inputs."
         required: false
       CLAUDE_CODE_OAUTH_TOKEN:
-        description: "Claude Code OAuth token (Pro/Max subscription). Provide this or ANTHROPIC_API_KEY."
+        description: "Claude Code OAuth token (Pro/Max subscription). Provide this, ANTHROPIC_API_KEY, or the federation inputs."
         required: false
 
 jobs:
@@ -56,9 +76,16 @@ jobs:
         env:
           API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FEDERATION_RULE_ID: ${{ inputs.anthropic_federation_rule_id }}
+          ORGANIZATION_ID: ${{ inputs.anthropic_organization_id }}
         run: |
-          if [ -z "$API_KEY" ] && [ -z "$OAUTH_TOKEN" ]; then
-            echo "::error::Neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set. Add one as a repo/org secret and pass it (or use 'secrets: inherit')."
+          if [ -n "$FEDERATION_RULE_ID" ] || [ -n "$ORGANIZATION_ID" ]; then
+            if [ -z "$FEDERATION_RULE_ID" ] || [ -z "$ORGANIZATION_ID" ]; then
+              echo "::error::Workload identity federation needs both anthropic_federation_rule_id and anthropic_organization_id."
+              exit 1
+            fi
+          elif [ -z "$API_KEY" ] && [ -z "$OAUTH_TOKEN" ]; then
+            echo "::error::No Anthropic credentials. Set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN (repo/org secret, or 'secrets: inherit'), or pass the anthropic_federation_* inputs."
             exit 1
           fi
 
@@ -69,8 +96,14 @@ jobs:
       - name: Run Claude Code review
         uses: anthropics/claude-code-action@f3b070c88125d33dbae5653df5f143101d4ea9dc # v1.0.276
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Static credentials take precedence over federation in the action, so
+          # drop them when federation is configured (e.g. with `secrets: inherit`).
+          anthropic_api_key: ${{ inputs.anthropic_federation_rule_id == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ inputs.anthropic_federation_rule_id == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          anthropic_federation_rule_id: ${{ inputs.anthropic_federation_rule_id }}
+          anthropic_organization_id: ${{ inputs.anthropic_organization_id }}
+          anthropic_service_account_id: ${{ inputs.anthropic_service_account_id }}
+          anthropic_workspace_id: ${{ inputs.anthropic_workspace_id }}
           # Empty token makes the action exchange OIDC for a Claude GitHub App token.
           # (Written as !x && a || '' because `x && '' || a` would fall through to a.)
           github_token: ${{ !inputs.use_claude_app && github.token || '' }}

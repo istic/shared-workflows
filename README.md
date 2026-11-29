@@ -88,10 +88,16 @@ jobs:
 | --- | --- | --- |
 | `model` | `""` | Empty uses the action's default model. |
 | `use_claude_app` | `false` | Post as the Claude GitHub App (must be installed on the repo/org) instead of `github-actions[bot]`. |
+| `anthropic_federation_rule_id` | `""` | Workload identity federation rule (`fdrl_...`). When set, the workflow's GitHub OIDC token (a JWT) is exchanged for Anthropic credentials, so no stored secret is needed. Static secrets are ignored. Requires `anthropic_organization_id`. |
+| `anthropic_organization_id` | `""` | Anthropic organization UUID, for federation. |
+| `anthropic_service_account_id` | `""` | Service account (`svac_...`) the federated token acts as. Optional. |
+| `anthropic_workspace_id` | `""` | Workspace (`wrkspc_...`). Optional if the rule targets a single workspace. |
+
+Federation is set up in the Claude Console under Settings → Workload identity: register `https://token.actions.githubusercontent.com` as an issuer, create a service account, and create a rule whose subject matches `repo:<owner>/<repo>:`. The rule's audience must match the default `https://api.anthropic.com`.
 
 | Secret | Notes |
 | --- | --- |
-| `ANTHROPIC_API_KEY` | Provide this **or** `CLAUDE_CODE_OAUTH_TOKEN`. The job fails early if neither is set. |
+| `ANTHROPIC_API_KEY` | Provide this, `CLAUDE_CODE_OAUTH_TOKEN`, **or** the federation inputs. The job fails early if none is set. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude subscription token. |
 
 ## auto-rebase-dependabot
