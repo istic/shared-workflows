@@ -16,10 +16,9 @@ name: "[Review] Claude Code"
 #         id-token: write   # required by this workflow even when use_claude_app is false
 #       # with:
 #       #   use_claude_app: true   # post as the Claude GitHub App instead of github-actions[bot]
-#       #   # Or authenticate with workload identity federation (no stored secret):
-#       #   anthropic_federation_rule_id: fdrl_xxxxxxxxxxxx
-#       #   anthropic_organization_id: 00000000-0000-0000-0000-000000000000
-#       #   anthropic_service_account_id: svac_xxxxxxxxxxxx
+#       #   # Federation (no stored secret) is the default. Override the IDs to use your own
+#       #   # rule, or set anthropic_federation_rule_id: "" and anthropic_organization_id: ""
+#       #   # to use ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN instead.
 #
 # Add `opened` to the types to also review PRs that are opened non-draft.
 
@@ -35,21 +34,21 @@ on:
         type: boolean
         default: false
       anthropic_federation_rule_id:
-        description: "Workload identity federation rule ID (fdrl_...). With anthropic_organization_id, authenticates using the GitHub OIDC token (a JWT) instead of a static key. Static secrets are ignored when this is set."
+        description: "Workload identity federation rule ID (fdrl_...). With anthropic_organization_id, authenticates using the GitHub OIDC token (a JWT) instead of a static key. Static secrets are ignored when this is set. Defaults to the shared rule; pass an empty string to use a static secret instead."
         type: string
-        default: ""
+        default: "fdrl_019Md9uK8RgTPq7VcHXjShrE"
       anthropic_organization_id:
         description: "Anthropic organization UUID, used for workload identity federation."
         type: string
-        default: ""
+        default: "9e9423c5-d4d0-43b3-81e5-787a1705035a"
       anthropic_service_account_id:
         description: "Service account ID (svac_...) the federated token acts as. Optional."
         type: string
-        default: ""
+        default: "svac_01Gtn5DeY92M2EFQMB1uPXgY"
       anthropic_workspace_id:
         description: "Workspace ID (wrkspc_...). Optional when the federation rule targets a single workspace."
         type: string
-        default: ""
+        default: "wrkspc_017Jzpy83tVkLVzowzeXS4EZ"
     secrets:
       ANTHROPIC_API_KEY:
         description: "Anthropic API key. Provide this, CLAUDE_CODE_OAUTH_TOKEN, or the federation inputs."

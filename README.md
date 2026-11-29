@@ -88,12 +88,12 @@ jobs:
 | --- | --- | --- |
 | `model` | `""` | Empty uses the action's default model. |
 | `use_claude_app` | `false` | Post as the Claude GitHub App (must be installed on the repo/org) instead of `github-actions[bot]`. |
-| `anthropic_federation_rule_id` | `""` | Workload identity federation rule (`fdrl_...`). When set, the workflow's GitHub OIDC token (a JWT) is exchanged for Anthropic credentials, so no stored secret is needed. Static secrets are ignored. Requires `anthropic_organization_id`. |
-| `anthropic_organization_id` | `""` | Anthropic organization UUID, for federation. |
-| `anthropic_service_account_id` | `""` | Service account (`svac_...`) the federated token acts as. Optional. |
-| `anthropic_workspace_id` | `""` | Workspace (`wrkspc_...`). Optional if the rule targets a single workspace. |
+| `anthropic_federation_rule_id` | `fdrl_019Md9uK8RgTPq7VcHXjShrE` | Workload identity federation rule (`fdrl_...`). When set, the workflow's GitHub OIDC token (a JWT) is exchanged for Anthropic credentials, so no stored secret is needed. Static secrets are ignored. Requires `anthropic_organization_id`. |
+| `anthropic_organization_id` | `9e9423c5-d4d0-43b3-81e5-787a1705035a` | Anthropic organization UUID, for federation. |
+| `anthropic_service_account_id` | `svac_01Gtn5DeY92M2EFQMB1uPXgY` | Service account (`svac_...`) the federated token acts as. Optional. |
+| `anthropic_workspace_id` | `wrkspc_017Jzpy83tVkLVzowzeXS4EZ` | Workspace (`wrkspc_...`). Optional if the rule targets a single workspace. |
 
-Federation is set up in the Claude Console under Settings → Workload identity: register `https://token.actions.githubusercontent.com` as an issuer, create a service account, and create a rule whose subject matches `repo:<owner>/<repo>:`. The rule's audience must match the default `https://api.anthropic.com`.
+Federation is on by default using the shared rule above, so callers need no extra config. To use a static secret instead, pass `anthropic_federation_rule_id: ""` and `anthropic_organization_id: ""`. Federation is set up in the Claude Console under Settings → Workload identity: register `https://token.actions.githubusercontent.com` as an issuer, create a service account, and create a rule whose subject matches `repo:<owner>/<repo>:`. The rule's audience must match the default `https://api.anthropic.com`.
 
 | Secret | Notes |
 | --- | --- |
