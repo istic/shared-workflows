@@ -1,0 +1,169 @@
+name: "[Tests] iOS Tests"
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: "Directory containing the Xcode project / workspace / Package.swift."
+        type: string
+        default: "."
+      workspace:
+        description: "Path to an .xcworkspace, relative to working_directory. Takes precedence over project."
+        type: string
+        default: ""
+      project:
+        description: "Path to an .xcodeproj, relative to working_directory. Leave both empty to let xcodebuild find one (or a Swift package)."
+        type: string
+        default: ""
+      scheme:
+        description: "Scheme to test. Empty uses the first scheme reported by xcodebuild -list."
+        type: string
+        default: ""
+      destination:
+        description: "xcodebuild -destination. Empty picks the newest available iPhone simulator."
+        type: string
+        default: ""
+      xcode_version:
+        description: "Xcode version to select, e.g. '26.0' (uses /Applications/Xcode_<version>.app). Empty uses the runner default."
+        type: string
+        default: ""
+      runs_on:
+        description: "Runner label. Must be a macOS runner."
+        type: string
+        default: "macos-latest"
+      swiftlint:
+        description: "Run SwiftLint (--strict) before building. Skipped if no .swiftlint.yml exists."
+        type: boolean
+        default: true
+      extra_build_settings:
+        description: "Extra arguments appended to the xcodebuild command, e.g. 'CODE_SIGNING_ALLOWED=NO'."
+        type: string
+        default: ""
+      setup_command:
+        description: "Extra shell command run before tests (e.g. generating a project with xcodegen)."
+        type: string
+        default: ""
+
+jobs:
+  ios-tests:
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select Xcode
+        if: inputs.xcode_version != ''
+        env:
+          XCODE_VERSION: ${{ inputs.xcode_version }}
+        run: |
+          app="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [ ! -d "$app" ]; then
+            echo "::error::$app not found on this runner. Installed versions:"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          sudo xcode-select -s "$app"
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Run setup command
+        if: inputs.setup_command != ''
+        env:
+          SETUP_COMMAND: ${{ inputs.setup_command }}
+        run: bash -c "$SETUP_COMMAND"
+
+      - name: SwiftLint
+        if: inputs.swiftlint && hashFiles(format('{0}/.swiftlint.yml', inputs.working_directory)) != ''
+        run: swiftlint lint --strict --reporter github-actions-logging
+
+      - name: Cache Swift packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ inputs.working_directory }}/.spm
+          key: spm-${{ runner.os }}-${{ hashFiles(format('{0}/**/Package.resolved', inputs.working_directory)) }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: Resolve build target and destination
+        id: target
+        env:
+          WORKSPACE: ${{ inputs.workspace }}
+          PROJECT: ${{ inputs.project }}
+          SCHEME: ${{ inputs.scheme }}
+          DESTINATION: ${{ inputs.destination }}
+        run: |
+          container=()
+          if [ -n "$WORKSPACE" ]; then
+            container=(-workspace "$WORKSPACE")
+          elif [ -n "$PROJECT" ]; then
+            container=(-project "$PROJECT")
+          fi
+
+          if [ -z "$SCHEME" ]; then
+            SCHEME=$(xcodebuild -list -json "${container[@]}" \
+              | jq -r '(.workspace // .project).schemes[0]')
+            if [ -z "$SCHEME" ] || [ "$SCHEME" = "null" ]; then
+              echo "::error::No scheme found; set the 'scheme' input."
+              exit 1
+            fi
+            echo "Using scheme: $SCHEME"
+          fi
+
+          if [ -z "$DESTINATION" ]; then
+            udid=$(xcrun simctl list devices available -j \
+              | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+            if [ -z "$udid" ] || [ "$udid" = "null" ]; then
+              echo "::error::No available iPhone simulator found; set the 'destination' input."
+              exit 1
+            fi
+            DESTINATION="platform=iOS Simulator,id=$udid"
+            echo "Using destination: $DESTINATION"
+          fi
+
+          {
+            echo "scheme=$SCHEME"
+            echo "destination=$DESTINATION"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        env:
+          WORKSPACE: ${{ inputs.workspace }}
+          PROJECT: ${{ inputs.project }}
+          SCHEME: ${{ steps.target.outputs.scheme }}
+          DESTINATION: ${{ steps.target.outputs.destination }}
+          EXTRA_ARGS: ${{ inputs.extra_build_settings }}
+        run: |
+          set -o pipefail
+          container=()
+          if [ -n "$WORKSPACE" ]; then
+            container=(-workspace "$WORKSPACE")
+          elif [ -n "$PROJECT" ]; then
+            container=(-project "$PROJECT")
+          fi
+          # EXTRA_ARGS is intentionally word-split.
+          # shellcheck disable=SC2086
+          xcodebuild test \
+            "${container[@]}" \
+            -scheme "$SCHEME" \
+            -destination "$DESTINATION" \
+            -clonedSourcePackagesDirPath .spm \
+            -resultBundlePath TestResults.xcresult \
+            -skipPackagePluginValidation \
+            $EXTRA_ARGS \
+            | tee xcodebuild.log
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-test-results
+          path: |
+            ${{ inputs.working_directory }}/TestResults.xcresult
+            ${{ inputs.working_directory }}/xcodebuild.log
+          retention-days: 7

@@ -6,6 +6,7 @@ Reusable GitHub Actions workflows (`workflow_call`) shared across the `istic` re
 | --- | --- |
 | [`laravel-tests.yml`](#laravel-tests) | PHPUnit (and optionally Dusk) for Laravel apps |
 | [`python-tests.yml`](#python-tests) | pytest via Poetry on Linux and Windows |
+| [`ios-tests.yml`](#ios-tests) | SwiftLint and `xcodebuild test` on an iOS simulator (macOS runner) |
 | [`claude-code-review.yml`](#claude-code-review) | Claude Code review of PRs marked ready for review |
 | [`auto-rebase-dependabot.yml`](#auto-rebase-dependabot) | Keep a single `dependabot-updates` branch/PR in sync with `main` |
 | [`auto-merge-dependabot.yml`](#auto-merge-dependabot) | Merge Dependabot PRs once checks settle |
@@ -59,6 +60,24 @@ Runs pytest on `ubuntu-latest` and `windows-latest`. Installs Poetry (`poetry in
 | --- | --- |
 | `python_version` | `3.12` |
 | `working_directory` | `.` |
+
+## ios-tests
+
+Runs on `macos-latest`. Optionally selects an Xcode version, lints with SwiftLint (only if the repo has a `.swiftlint.yml`), then runs `xcodebuild test`. If `scheme` is empty it uses the first scheme from `xcodebuild -list`; if `destination` is empty it picks the newest available iPhone simulator. Swift packages are cached in `.spm` keyed on `Package.resolved`. The `.xcresult` bundle and log are uploaded as an artifact on failure only (7 day retention).
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `working_directory` | `.` | |
+| `workspace` / `project` | `""` | Relative to `working_directory`. Workspace wins. Leave both empty for auto-detection. |
+| `scheme` | `""` | |
+| `destination` | `""` | Full `-destination` string. |
+| `xcode_version` | `""` | e.g. `26.0`, resolved to `/Applications/Xcode_26.0.app`. Empty uses the runner default. |
+| `runs_on` | `macos-latest` | Must be macOS. |
+| `swiftlint` | `true` | `--strict`; skipped without `.swiftlint.yml`. |
+| `extra_build_settings` | `""` | Appended to the xcodebuild command, e.g. `CODE_SIGNING_ALLOWED=NO`. |
+| `setup_command` | `""` | Run before lint/tests, e.g. `xcodegen generate`. |
+
+macOS runner minutes cost more than Linux, so trigger this on pull requests and `main` rather than every push.
 
 ## claude-code-review
 
