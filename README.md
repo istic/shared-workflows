@@ -146,7 +146,7 @@ Needs `contents: write` and `pull-requests: write`.
 
 ## auto-merge-dependabot
 
-Waits up to 15 minutes for the PR's checks to settle, then squash-merges using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot). It retries twice with auto-merge enabled, then falls back to a direct merge.
+Waits up to 15 minutes for the PR's checks to settle, then squash-merges using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot). It retries twice with auto-merge enabled, then falls back to a direct merge — but only if no check failed or was cancelled; otherwise the job fails and the PR is left open.
 
 | Secret | Notes |
 | --- | --- |
