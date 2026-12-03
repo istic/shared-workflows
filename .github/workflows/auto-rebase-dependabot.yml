@@ -207,7 +207,7 @@ jobs:
             echo "dependabot-updates is identical to main, skipping PR creation"
             exit 0
           fi
-          if ! gh pr list --head dependabot-updates --state open --json number | grep -q number; then
+          if [[ -z "$(gh pr list --head dependabot-updates --state open --json number --jq '.[].number')" ]]; then
             gh pr create \
               --base main \
               --head dependabot-updates \
