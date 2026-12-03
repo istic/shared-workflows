@@ -85,12 +85,47 @@ jobs:
         if: steps.merge_1.outcome == 'failure' && steps.merge_2.outcome == 'failure'
         run: sleep 60
 
+      # Attempts 1 and 2 are rejected as "unstable" both for the upstream bug
+      # below AND when a check has genuinely failed, and a direct merge ignores
+      # check status entirely. So before falling back, refuse to merge if any
+      # check failed or was cancelled. This step fails the job (leaving the PR
+      # open and visibly red) rather than merging broken code unattended.
+      - name: Refuse direct merge if any check failed
+        id: gate
+        if: steps.merge_1.outcome == 'failure' && steps.merge_2.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          SELF_JOB: ${{ github.job }}
+        run: |
+          if [[ -z "$PR" ]]; then
+            echo "::error::No PR number available; refusing a direct merge without checking check status."
+            exit 1
+          fi
+          # gh exits non-zero when checks are failing/pending, so capture the
+          # JSON separately and validate it, instead of ignoring the exit code.
+          checks=$(gh pr checks "${PR}" -R "${REPO}" --json name,bucket) || true
+          if ! jq -e 'type == "array"' <<<"$checks" > /dev/null 2>&1; then
+            echo "::error::Could not read check status for PR #${PR}; refusing to merge blind."
+            exit 1
+          fi
+          # Ignore this job's own check, which is still in progress.
+          failed=$(jq -r --arg self "${SELF_JOB}" \
+            '[.[] | select((.bucket == "fail" or .bucket == "cancel") and (.name | startswith($self) | not)) | .name] | join(", ")' <<<"$checks")
+          if [[ -n "$failed" ]]; then
+            echo "::error::Not merging PR #${PR}: failing checks: ${failed}"
+            exit 1
+          fi
+          echo "No failed checks; the earlier rejections look like the upstream 'unstable' bug, falling back to direct merge."
+
       # Last resort: fall back to a direct merge instead of enable-auto-merge.
       # By this point checks have already settled (or timed out) in the wait
-      # step above, so we no longer need GitHub to defer the merge - and a
-      # direct merge sidesteps a known upstream issue where the auto-merge
-      # mutation itself can keep rejecting as "unstable" even once the PR is
-      # genuinely mergeable (https://github.com/fastify/github-action-merge-dependabot/issues/653).
+      # step above and the gate step has confirmed none failed, so we no longer
+      # need GitHub to defer the merge - and a direct merge sidesteps a known
+      # upstream issue where the auto-merge mutation itself can keep rejecting
+      # as "unstable" even once the PR is genuinely mergeable
+      # (https://github.com/fastify/github-action-merge-dependabot/issues/653).
       - name: Merge dependabot PR (attempt 3, direct merge fallback)
         id: merge_3
         if: steps.merge_1.outcome == 'failure' && steps.merge_2.outcome == 'failure'
