@@ -158,6 +158,17 @@ Needs `contents: write` and `pull-requests: write`.
 
 Deletes workflow artifacts in the calling repo that are more than 7 days old. No inputs or secrets; typically called on a `schedule`. It declares no permissions of its own, so the caller must grant `actions: write`.
 
+## create-standard-rulesets
+
+Not a workflow: `scripts/create-standard-rulesets.sh [--dependabot] [--dry-run] OWNER/REPO` creates the standard branch rulesets on a repo with `gh` (authenticated as a repo admin) and `jq`.
+
+| Ruleset | Applies to | Rules |
+| --- | --- | --- |
+| `Protect the head` | default branch | no deletion, no force-push, changes via pull request (0 approvals) |
+| `Protect dependabot` (`--dependabot`) | `refs/heads/dependabot-updates` | no deletion, no force-push |
+
+Use `--dependabot` only for repos whose `dependabot.yml` sets `target-branch: dependabot-updates` (see [auto-rebase-dependabot](#auto-rebase-dependabot)). It skips any ruleset that already exists by name, so it is safe to re-run. There are no bypass actors, so direct pushes to the default branch are blocked. It adds no required status checks, because job names differ per repo; add them afterwards. Rulesets on private repos need a paid GitHub plan.
+
 ## Conventions
 
 - Callers should set an explicit `permissions:` block (`contents: read` at minimum). The Dependabot and review workflows declare their own; `laravel-tests`, `python-tests` and `auto-manage-artifacts` don't, so they get whatever the caller grants.
