@@ -31,10 +31,13 @@ jobs:
 
       - uses: actions/checkout@v7
 
+      # Gate on the PR author, not github.actor: when a person clicks "Update
+      # branch" they become the actor, and the wait must still happen.
       - name: Wait for checks to complete
-        if: github.actor == 'dependabot[bot]'
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           PR="${{ github.event.pull_request.number }}"
           if [[ -z "$PR" ]]; then
@@ -49,11 +52,27 @@ jobs:
             exit 1
           fi
           echo "Waiting up to 15 minutes for checks on PR #${PR} to settle..."
-          # A non-zero exit here just means some checks are still pending after 15
-          # minutes, or one or more checks failed outright - both are legitimate
-          # outcomes we let the merge step (and its retries) be the final arbiter of.
-          timeout 900 gh pr checks "${PR}" -R "${{ github.repository }}" --watch --interval 30 || true  # 900s = 15 minutes
-          echo "Checks have settled, proceeding with merge"
+          # Not `gh pr checks --watch`: that also waits on this run's own job,
+          # which can't finish until this step does, so it always hit the
+          # timeout. Instead poll, ignoring checks whose link points at this run.
+          # Still-pending checks after 15 minutes, or failed checks, are left
+          # for the merge steps (and the gate before attempt 3) to decide on.
+          for _ in $(seq 1 30); do  # 30 x 30s = 15 minutes
+            # gh exits non-zero while checks are pending/failing; validate the JSON instead.
+            checks=$(gh pr checks "${PR}" -R "${{ github.repository }}" --json name,bucket,link) || true
+            if ! pending=$(jq -er --arg run "/actions/runs/${RUN_ID}/" \
+                '[.[] | select(.bucket == "pending" and ((.link // "") | contains($run) | not))] | length' \
+                <<<"$checks" 2>/dev/null); then
+              pending="unknown"
+            fi
+            if [[ "$pending" == "0" ]]; then
+              echo "Checks have settled, proceeding with merge"
+              exit 0
+            fi
+            echo "Pending checks (excluding this run): ${pending}"
+            sleep 30
+          done
+          echo "Timed out waiting for checks; proceeding to merge attempts"
 
       # GitHub's mergeStateStatus is eventually consistent, so even after checks
       # settle the merge/enable-auto-merge call can transiently be rejected as
