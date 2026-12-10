@@ -152,7 +152,7 @@ Waits up to 15 minutes for the PR's checks to settle, then squash-merges using [
 | --- | --- |
 | `MERGE_TOKEN` | Optional PAT. Falls back to `github.token`. A real-identity token is needed for the direct-merge fallback to trigger push-based workflows downstream. The token is validated up front. |
 
-Needs `contents: write`, `pull-requests: write`, `checks: read` and `statuses: read`. Without the last two, `gh pr checks` cannot read the PR's checks, and the job refuses to fall back to a direct merge.
+Needs `contents: write`, `pull-requests: write`, `checks: read`, `statuses: read` and `actions: read`. Without the last three, `gh pr checks` cannot read the PR's checks, and the job refuses to fall back to a direct merge.
 
 ## auto-manage-artifacts
 
