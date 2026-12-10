@@ -13,9 +13,11 @@ jobs:
     permissions:
       pull-requests: write
       contents: write
-      # gh pr checks reads the PR's statusCheckRollup, which needs both.
+      # gh pr checks reads the PR's statusCheckRollup (checks, statuses)
+      # and each check's workflow run (actions).
       checks: read
       statuses: read
+      actions: read
 
     steps:
       - name: Validate token
