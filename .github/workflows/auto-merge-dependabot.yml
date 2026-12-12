@@ -79,7 +79,7 @@ jobs:
           # same run are still waited on. Settled means at least one other check
           # exists and none is pending, so an empty list (other workflows not
           # started yet) keeps polling.
-          # \$run and \$job are jq variables, not shell ones.
+          # $run and $job are jq variables, not shell ones.
           # shellcheck disable=SC2016
           others='[.[] | select(((.link // "") | contains($run)) and (.name == $job or (.name | endswith(" / " + $job))) | not)]'
           echo "Waiting up to 15 minutes for checks on PR #${PR}..."
