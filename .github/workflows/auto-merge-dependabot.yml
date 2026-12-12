@@ -1,14 +1,26 @@
 name: "[Auto] Merge Dependabot Updates"
 
+# Waits for every other check on a Dependabot PR to finish, then squash-merges
+# it directly, but only if all of them passed.
+#
+# Not GitHub's native auto-merge: that needs required status checks, and
+# rulesets (hence required checks) aren't available on private repos in a free
+# organisation. Native auto-merge also can't be enabled from here once checks
+# have finished: with nothing required still pending, GitHub rejects it as
+# "unstable" because this job's own check is still running (#41).
+
 on:
   workflow_call:
     secrets:
       MERGE_TOKEN:
-        description: "PAT used to merge dependabot PRs. Falls back to github.token if not provided. A real-identity token is required for the direct-merge fallback (attempt 3) to trigger downstream push-based workflows, since pushes made with the default GITHUB_TOKEN do not trigger other workflow runs."
+        description: "PAT that merges the PR. Required: a merge made with github.token triggers no other workflows (CI on the target branch, releases). Dependabot-triggered runs only receive Dependabot secrets, so store it as a Dependabot secret as well as an Actions secret."
         required: false
 
 jobs:
   automerge:
+    # Gate on the PR author, not github.actor: when a person clicks "Update
+    # branch" they become the actor, and the PR should still be merged.
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -20,148 +32,86 @@ jobs:
       actions: read
 
     steps:
+      # Fail loudly rather than merge as github-actions[bot], which silently
+      # skips every downstream workflow (e.g. the release after a security fix).
+      - name: Require MERGE_TOKEN
+        env:
+          HAS_TOKEN: ${{ secrets.MERGE_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != "true" ]]; then
+            echo "::error title=MERGE_TOKEN is missing::MERGE_TOKEN is empty, so the PR is not being merged. Runs triggered by Dependabot only receive Dependabot secrets: add the token (e.g. REBASE_TOKEN) under Settings > Secrets and variables > Dependabot, as well as under Actions, and pass it as MERGE_TOKEN."
+            exit 1
+          fi
+
       - name: Validate token
         env:
-          TOKEN: ${{ secrets.MERGE_TOKEN || github.token }}
-          TOKEN_SOURCE: ${{ secrets.MERGE_TOKEN != '' && 'MERGE_TOKEN' || 'the github.token fallback (MERGE_TOKEN was not set)' }}
+          TOKEN: ${{ secrets.MERGE_TOKEN }}
         run: |
           status=$(curl -s -o /tmp/resp.json -w "%{http_code}" \
             -H "Authorization: Bearer $TOKEN" \
             "https://api.github.com/repos/${{ github.repository }}")
           if [ "$status" != "200" ]; then
-            echo "::error::Token rejected by GitHub API (HTTP $status) — ${TOKEN_SOURCE} is invalid, expired, or lacks access to this repo."
+            echo "::error::Token rejected by GitHub API (HTTP $status): MERGE_TOKEN is invalid, expired, or lacks access to this repo."
             cat /tmp/resp.json
             exit 1
           fi
 
       - uses: actions/checkout@v7
 
-      # Gate on the PR author, not github.actor: when a person clicks "Update
-      # branch" they become the actor, and the wait must still happen.
-      - name: Wait for checks to complete
-        if: github.event.pull_request.user.login == 'dependabot[bot]'
+      - name: Wait for checks to pass
         env:
           GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           SELF_JOB: ${{ github.job }}
         run: |
-          PR="${{ github.event.pull_request.number }}"
-          if [[ -z "$PR" ]]; then
-            echo "No PR number available, skipping wait"
-            exit 0
-          fi
-          # Fail loudly if gh can't even reach the PR (auth/permissions/API issues),
-          # rather than silently falling through to the merge step with zero
-          # information about check status.
-          if ! gh pr view "${PR}" -R "${{ github.repository }}" --json number &> /dev/null; then
-            echo "::error::Unable to query PR #${PR} via gh; aborting instead of merging blind."
+          # Fail loudly if gh can't even reach the PR (auth/permissions/API
+          # issues), rather than deciding with no information about checks.
+          if ! gh pr view "${PR}" -R "${REPO}" --json number &> /dev/null; then
+            echo "::error::Unable to query PR #${PR} via gh; not merging."
             exit 1
           fi
-          echo "Waiting up to 15 minutes for checks on PR #${PR} to settle..."
           # Not `gh pr checks --watch`: that also waits on this job's own check,
-          # which can't finish until this step does, so it always hit the
-          # timeout. Instead poll, ignoring only our own check: it is in this
-          # run (link) and named "<caller job> / <this job>" (name), so a
-          # caller's other jobs in the same run are still waited on.
-          # Settled means at least one other check exists and none is pending,
-          # so an empty list (other workflows not started yet) keeps polling.
-          # Still-pending checks after 15 minutes, or failed checks, are left
-          # for the merge steps (and the gate before attempt 3) to decide on.
+          # which can't finish until this step does. Instead poll, ignoring only
+          # our own check: it is in this run (link) and named
+          # "<caller job> / <this job>" (name), so a caller's other jobs in the
+          # same run are still waited on. Settled means at least one other check
+          # exists and none is pending, so an empty list (other workflows not
+          # started yet) keeps polling.
+          others='[.[] | select(((.link // "") | contains($run)) and (.name == $job or (.name | endswith(" / " + $job))) | not)]'
+          echo "Waiting up to 15 minutes for checks on PR #${PR}..."
           for _ in $(seq 1 30); do  # 30 x 30s = 15 minutes
             # gh exits non-zero while checks are pending/failing; validate the JSON instead.
-            checks=$(gh pr checks "${PR}" -R "${{ github.repository }}" --json name,bucket,link) || true
-            if ! summary=$(jq -er --arg run "/actions/runs/${RUN_ID}/" --arg job "${SELF_JOB}" '
-                  [.[] | select(((.link // "") | contains($run)) and (.name == $job or (.name | endswith(" / " + $job))) | not)]
-                  | "\(length) \([.[] | select(.bucket == "pending")] | length)"' \
+            checks=$(gh pr checks "${PR}" -R "${REPO}" --json name,bucket,link) || true
+            if ! summary=$(jq -er --arg run "/actions/runs/${RUN_ID}/" --arg job "${SELF_JOB}" \
+                  "$others"' | "\(length) \([.[] | select(.bucket == "pending")] | length)"' \
                 <<<"$checks" 2>/dev/null); then
               summary="unknown"
             fi
             read -r total pending <<<"$summary"
             if [[ "$summary" != "unknown" && "$total" -gt 0 && "$pending" == "0" ]]; then
-              echo "Checks have settled, proceeding with merge"
+              # Merge only if every other check passed (or was skipped):
+              # a direct merge ignores check status, so this is the only gate.
+              not_passed=$(jq -r --arg run "/actions/runs/${RUN_ID}/" --arg job "${SELF_JOB}" \
+                "$others"' | [.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.name) (\(.bucket))"] | join(", ")' \
+                <<<"$checks")
+              if [[ -n "$not_passed" ]]; then
+                echo "::error::Not merging PR #${PR}: checks did not pass: ${not_passed}"
+                exit 1
+              fi
+              echo "All ${total} other checks passed"
               exit 0
             fi
             echo "Other checks: ${total:-?}, pending: ${pending:-?}"
             sleep 30
           done
-          echo "Timed out waiting for checks; proceeding to merge attempts"
+          echo "::error::Not merging PR #${PR}: checks were still pending after 15 minutes."
+          exit 1
 
-      # GitHub's mergeStateStatus is eventually consistent, so even after checks
-      # settle the merge/enable-auto-merge call can transiently be rejected as
-      # "unstable". Retry a few times with backoff instead of silently giving up.
-      - name: Merge dependabot PR (attempt 1)
-        id: merge_1
-        continue-on-error: true
+      - name: Merge dependabot PR
         uses: fastify/github-action-merge-dependabot@v3
         with:
-          github-token: ${{ secrets.MERGE_TOKEN || github.token }}
-          merge-method: squash
-          use-github-auto-merge: true
-
-      - name: Wait before retry
-        if: steps.merge_1.outcome == 'failure'
-        run: sleep 30
-
-      - name: Merge dependabot PR (attempt 2)
-        id: merge_2
-        if: steps.merge_1.outcome == 'failure'
-        continue-on-error: true
-        uses: fastify/github-action-merge-dependabot@v3
-        with:
-          github-token: ${{ secrets.MERGE_TOKEN || github.token }}
-          merge-method: squash
-          use-github-auto-merge: true
-
-      - name: Wait before retry
-        if: steps.merge_1.outcome == 'failure' && steps.merge_2.outcome == 'failure'
-        run: sleep 60
-
-      # Attempts 1 and 2 are rejected as "unstable" both for the upstream bug
-      # below AND when a check has genuinely failed, and a direct merge ignores
-      # check status entirely. So before falling back, refuse to merge if any
-      # check failed or was cancelled. This step fails the job (leaving the PR
-      # open and visibly red) rather than merging broken code unattended.
-      - name: Refuse direct merge if any check failed
-        id: gate
-        if: steps.merge_1.outcome == 'failure' && steps.merge_2.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
-          SELF_JOB: ${{ github.job }}
-        run: |
-          if [[ -z "$PR" ]]; then
-            echo "::error::No PR number available; refusing a direct merge without checking check status."
-            exit 1
-          fi
-          # gh exits non-zero when checks are failing/pending, so capture the
-          # JSON separately and validate it, instead of ignoring the exit code.
-          checks=$(gh pr checks "${PR}" -R "${REPO}" --json name,bucket) || true
-          if ! jq -e 'type == "array"' <<<"$checks" > /dev/null 2>&1; then
-            echo "::error::Could not read check status for PR #${PR}; refusing to merge blind."
-            exit 1
-          fi
-          # Ignore this job's own check, which is still in progress.
-          failed=$(jq -r --arg self "${SELF_JOB}" \
-            '[.[] | select((.bucket == "fail" or .bucket == "cancel") and (.name | startswith($self) | not)) | .name] | join(", ")' <<<"$checks")
-          if [[ -n "$failed" ]]; then
-            echo "::error::Not merging PR #${PR}: failing checks: ${failed}"
-            exit 1
-          fi
-          echo "No failed checks; the earlier rejections look like the upstream 'unstable' bug, falling back to direct merge."
-
-      # Last resort: fall back to a direct merge instead of enable-auto-merge.
-      # By this point checks have already settled (or timed out) in the wait
-      # step above and the gate step has confirmed none failed, so we no longer
-      # need GitHub to defer the merge - and a direct merge sidesteps a known
-      # upstream issue where the auto-merge mutation itself can keep rejecting
-      # as "unstable" even once the PR is genuinely mergeable
-      # (https://github.com/fastify/github-action-merge-dependabot/issues/653).
-      - name: Merge dependabot PR (attempt 3, direct merge fallback)
-        id: merge_3
-        if: steps.merge_1.outcome == 'failure' && steps.merge_2.outcome == 'failure'
-        uses: fastify/github-action-merge-dependabot@v3
-        with:
-          github-token: ${{ secrets.MERGE_TOKEN || github.token }}
+          github-token: ${{ secrets.MERGE_TOKEN }}
           merge-method: squash
           use-github-auto-merge: false

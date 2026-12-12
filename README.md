@@ -9,7 +9,7 @@ Reusable GitHub Actions workflows (`workflow_call`) shared across the `istic` re
 | [`ios-tests.yml`](#ios-tests) | SwiftLint and `xcodebuild test` on an iOS simulator (macOS runner) |
 | [`claude-code-review.yml`](#claude-code-review) | Claude Code review of PRs marked ready for review |
 | [`auto-rebase-dependabot.yml`](#auto-rebase-dependabot) | Keep a single `dependabot-updates` branch/PR in sync with `main` |
-| [`auto-merge-dependabot.yml`](#auto-merge-dependabot) | Merge Dependabot PRs once checks settle |
+| [`auto-merge-dependabot.yml`](#auto-merge-dependabot) | Merge Dependabot PRs once their checks pass |
 | [`auto-manage-artifacts.yml`](#auto-manage-artifacts) | Delete workflow artifacts older than 7 days |
 
 `lint-actions.yml` is not reusable: it runs actionlint on this repo's own workflows.
@@ -140,19 +140,54 @@ Maintains one aggregate branch, `dependabot-updates`, by merging `main` into it 
 
 | Secret | Notes |
 | --- | --- |
-| `REBASE_TOKEN` | Optional PAT, needed to push to branches protected by rulesets. Falls back to `github.token`. The token is validated up front. |
+| `REBASE_TOKEN` | Optional PAT. Falls back to `github.token`, but pushes made with `github.token` don't trigger CI on the aggregate PR. The token is validated up front. |
 
 Needs `contents: write` and `pull-requests: write`.
 
 ## auto-merge-dependabot
 
-Waits up to 15 minutes for the PR's checks to settle, then squash-merges using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot). It retries twice with auto-merge enabled, then falls back to a direct merge — but only if no check failed or was cancelled; otherwise the job fails and the PR is left open.
+Runs only on PRs opened by Dependabot. Waits up to 15 minutes for every other check on the PR to finish, then squash-merges it directly using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot), but only if all of them passed or were skipped. If any check failed, was cancelled or is still pending after 15 minutes, the job fails and the PR is left open.
+
+It doesn't use GitHub's native auto-merge, which needs required status checks, and rulesets aren't available on private repos in a free organisation.
 
 | Secret | Notes |
 | --- | --- |
-| `MERGE_TOKEN` | Optional PAT. Falls back to `github.token`. A real-identity token is needed for the direct-merge fallback to trigger push-based workflows downstream. The token is validated up front. |
+| `MERGE_TOKEN` | PAT that does the merge. The job fails if it's empty: a merge made with `github.token` triggers no other workflows, so CI on the target branch and releases (e.g. after a security fix to `main`) would silently not run. The token is validated up front. |
 
-Needs `contents: write`, `pull-requests: write`, `checks: read`, `statuses: read` and `actions: read`. Without the last three, `gh pr checks` cannot read the PR's checks, and the job refuses to fall back to a direct merge.
+Needs `contents: write`, `pull-requests: write`, `checks: read`, `statuses: read` and `actions: read`. Without the last three, `gh pr checks` cannot read the PR's checks and nothing is merged.
+
+### Caller checklist
+
+Most past failures of this workflow were a caller setting that didn't match what it assumes. A caller needs all of these:
+
+- **Trigger:** `pull_request` (types `opened`, `synchronize`, `reopened`) on the branches Dependabot targets, usually `main` and `dependabot-updates`. Not `pull_request_target`, which fails to start on public repos.
+- **Permissions:** the five above, on the calling job. With fewer, every run ends in `startup_failure`.
+- **Secret:** pass `MERGE_TOKEN: ${{ secrets.REBASE_TOKEN }}` (or another PAT). Runs triggered by Dependabot only receive **Dependabot** secrets, so store the token under Settings → Secrets and variables → **Dependabot** as well as under Actions.
+- **Rulesets:** no "Protect dependabot" ruleset on `dependabot-updates`. `auto-rebase-dependabot` is the only thing that pushes there, and that ruleset rejects its pushes. `create-standard-rulesets.sh` deletes it.
+
+```yaml
+# .github/workflows/auto-merge-dependabot.yml in a consumer repo
+name: Auto-merge Dependabot
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main, dependabot-updates]
+
+permissions:
+  contents: read
+
+jobs:
+  automerge:
+    uses: istic/shared-workflows/.github/workflows/auto-merge-dependabot.yml@main
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+      actions: read
+    secrets:
+      MERGE_TOKEN: ${{ secrets.REBASE_TOKEN }}
+```
 
 ## auto-manage-artifacts
 
@@ -160,14 +195,13 @@ Deletes workflow artifacts in the calling repo that are more than 7 days old. No
 
 ## create-standard-rulesets
 
-Not a workflow: `scripts/create-standard-rulesets.sh [--dependabot] [--dry-run] OWNER/REPO` creates the standard branch rulesets on a repo with `gh` (authenticated as a repo admin) and `jq`.
+Not a workflow: `scripts/create-standard-rulesets.sh [--dry-run] OWNER/REPO` creates the standard branch rulesets on a repo with `gh` (authenticated as a repo admin) and `jq`.
 
 | Ruleset | Applies to | Rules |
 | --- | --- | --- |
 | `Protect the head` | default branch | no deletion, no force-push, changes via pull request (0 approvals) |
-| `Protect dependabot` (`--dependabot`) | `refs/heads/dependabot-updates` | no deletion, no force-push |
 
-Use `--dependabot` only for repos whose `dependabot.yml` sets `target-branch: dependabot-updates` (see [auto-rebase-dependabot](#auto-rebase-dependabot)). It skips any ruleset that already exists by name, so it is safe to re-run. There are no bypass actors, so direct pushes to the default branch are blocked. It adds no required status checks, because job names differ per repo; add them afterwards. Rulesets on private repos need a paid GitHub plan.
+It also deletes the `Protect dependabot` ruleset that earlier versions created with `--dependabot` (now ignored). That ruleset blocked `auto-rebase-dependabot`: once a required check was added its merge commits were rejected, and its reset after a squash-merged aggregate PR is a force-push, which the ruleset blocks. Re-run the script on any repo that has it. It skips any ruleset that already exists by name, so it is safe to re-run. There are no bypass actors, so direct pushes to the default branch are blocked. It adds no required status checks, because job names differ per repo; add them afterwards. Rulesets on private repos need a paid GitHub plan.
 
 ## Conventions
 
