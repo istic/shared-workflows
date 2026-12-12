@@ -146,7 +146,7 @@ Needs `contents: write` and `pull-requests: write`.
 
 ## auto-merge-dependabot
 
-Runs only on PRs opened by Dependabot. Waits up to 15 minutes for every other check on the PR to finish, then squash-merges it directly using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot), but only if all of them passed or were skipped. If any check failed, was cancelled or is still pending after 15 minutes, the job fails and the PR is left open.
+Runs only on PRs opened by Dependabot. Waits up to 15 minutes for every other check on the PR to finish (the all-passed state must hold on two polls 30 seconds apart, so a workflow that starts late isn't missed), then squash-merges it directly using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot), but only if all of them passed or were skipped. If any check failed, was cancelled or is still pending after 15 minutes, the job fails and the PR is left open.
 
 It doesn't use GitHub's native auto-merge, which needs required status checks, and rulesets aren't available on private repos in a free organisation.
 

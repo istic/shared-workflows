@@ -79,10 +79,15 @@ jobs:
           # same run are still waited on. Settled means at least one other check
           # exists and none is pending, so an empty list (other workflows not
           # started yet) keeps polling.
+          # gh only lists checks that already exist, so a fast check can finish
+          # before a slower workflow has created its own. A failure stops at
+          # once, but a merge needs the same all-passed snapshot on two polls
+          # in a row, 30s apart, to give late checks time to appear.
           # $run and $job are jq variables, not shell ones.
           # shellcheck disable=SC2016
           others='[.[] | select(((.link // "") | contains($run)) and (.name == $job or (.name | endswith(" / " + $job))) | not)]'
           echo "Waiting up to 15 minutes for checks on PR #${PR}..."
+          passed_total=""  # check count at the previous all-passed poll
           for _ in $(seq 1 30); do  # 30 x 30s = 15 minutes
             # gh exits non-zero while checks are pending/failing; validate the JSON instead.
             checks=$(gh pr checks "${PR}" -R "${REPO}" --json name,bucket,link) || true
@@ -102,9 +107,16 @@ jobs:
                 echo "::error::Not merging PR #${PR}: checks did not pass: ${not_passed}"
                 exit 1
               fi
-              echo "All ${total} other checks passed"
-              exit 0
+              if [[ "$passed_total" == "$total" ]]; then
+                echo "All ${total} other checks passed on two polls in a row"
+                exit 0
+              fi
+              echo "All ${total} other checks passed; confirming no late checks appear"
+              passed_total="$total"
+              sleep 30
+              continue
             fi
+            passed_total=""
             echo "Other checks: ${total:-?}, pending: ${pending:-?}"
             sleep 30
           done
