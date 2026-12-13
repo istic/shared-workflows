@@ -62,7 +62,10 @@ pull_request='[{"type":"pull_request","parameters":{"required_approving_review_c
 delete() {
   local name=$1 id
   id=$(awk -F'\t' -v name="$name" '$2 == name { print $1 }' <<<"$rulesets")
-  [ -n "$id" ] || return 0
+  if [ -z "$id" ]; then
+    echo "$repo: no '$name' to delete"
+    return
+  fi
   if $dry_run; then
     echo "$repo: would delete '$name' (id $id)"
   else
