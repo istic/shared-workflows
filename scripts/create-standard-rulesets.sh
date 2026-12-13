@@ -36,7 +36,7 @@ existing=$(cut -f2- <<<"$rulesets")
 
 # create <name> <ref-pattern> <extra-rules-json>
 create() {
-  local name=$1 ref=$2 extra=$3 body
+  local name=$1 ref=$2 extra=$3 body desc id
   if grep -qxF "$name" <<<"$existing"; then
     echo "$repo: '$name' already exists, skipped"
     return
@@ -45,11 +45,13 @@ create() {
     {name: $name, target: "branch", enforcement: "active", bypass_actors: [],
      conditions: {ref_name: {include: [$ref], exclude: []}},
      rules: ([{type: "deletion"}, {type: "non_fast_forward"}] + $extra)}')
+  # Same description either way, so a dry run shows exactly what a real run logs.
+  desc="'$name' [$(jq -r '[.rules[].type] | join(",")' <<<"$body")] on $ref"
   if $dry_run; then
-    echo "$repo: would create '$name' [$(jq -r '[.rules[].type] | join(",")' <<<"$body")] on $ref"
+    echo "$repo: would create $desc"
   else
-    gh api -X POST "repos/$repo/rulesets" --input - --silent <<<"$body"
-    echo "$repo: created '$name' on $ref"
+    id=$(gh api -X POST "repos/$repo/rulesets" --input - --jq .id <<<"$body")
+    echo "$repo: created $desc (id $id)"
   fi
 }
 
@@ -60,7 +62,10 @@ pull_request='[{"type":"pull_request","parameters":{"required_approving_review_c
 delete() {
   local name=$1 id
   id=$(awk -F'\t' -v name="$name" '$2 == name { print $1 }' <<<"$rulesets")
-  [ -n "$id" ] || return 0
+  if [ -z "$id" ]; then
+    echo "$repo: no '$name' to delete"
+    return
+  fi
   if $dry_run; then
     echo "$repo: would delete '$name' (id $id)"
   else
