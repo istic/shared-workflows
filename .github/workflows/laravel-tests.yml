@@ -64,6 +64,9 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
   laravel-tests:
+    # Single-version runs keep a fixed check name, so a required status check
+    # on "laravel-tests" survives PHP upgrades; matrix runs add the version.
+    name: ${{ inputs.php_versions != '' && format('laravel-tests ({0})', matrix.php-version) || 'laravel-tests' }}
     runs-on: ubuntu-latest
     needs: php-version
     environment: ${{ inputs.environment != '' && inputs.environment || null }}
