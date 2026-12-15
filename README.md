@@ -44,8 +44,8 @@ Runs on `ubuntu-latest` with SQLite. Installs Composer and npm dependencies (Com
 
 | Input | Default | Notes |
 | --- | --- | --- |
-| `php_version` | `8.4` | |
-| `php_versions` | `""` | JSON array for a matrix, e.g. `'["8.4","8.5"]'`. Overrides `php_version`. |
+| `php_version` | `""` | Empty reads `.php-version` from the calling repo, else `8.4`. |
+| `php_versions` | `""` | JSON array for a matrix, e.g. `'["8.4","8.5"]'`. Overrides `php_version`. The test check is named `laravel-tests` for a single version and `laravel-tests (<version>)` for a matrix. |
 | `node_version` | `24` | |
 | `has_dusk` | `false` | Adds a second job (`needs` the first) that runs Dusk against a Selenium Chrome service. It uses the GitHub environment `Testing`. |
 | `test_command` | `vendor/bin/phpunit` | |
@@ -135,7 +135,7 @@ Maintains one aggregate branch, `dependabot-updates`, by merging `main` into it 
 
 | Input | Default | Notes |
 | --- | --- | --- |
-| `php_version` | `8.4` | Used to regenerate `composer.lock`. |
+| `php_version` | `""` | Used to regenerate `composer.lock`. Empty uses `.php-version`, else `8.4`. |
 | `node_version` | `""` | Empty uses `.nvmrc`, else `24`. |
 
 | Secret | Notes |

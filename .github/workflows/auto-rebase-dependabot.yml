@@ -4,10 +4,10 @@ on:
   workflow_call:
     inputs:
       php_version:
-        description: "PHP version used to regenerate composer.lock on conflict."
+        description: "PHP version used to regenerate composer.lock on conflict. Defaults to .php-version, else 8.4."
         type: string
         required: false
-        default: "8.4"
+        default: ""
       node_version:
         description: "Node version used to regenerate JS lockfiles on conflict. Defaults to .nvmrc, else 24."
         type: string
@@ -53,11 +53,25 @@ jobs:
       # Lockfile regeneration needs the toolchain the project actually targets:
       # the runner's stock PHP (8.3) can't resolve lockfiles that need 8.4, and
       # the npm bundled with older Node drops `libc` fields from package-lock.json.
+      - name: Resolve PHP version
+        id: php
+        if: hashFiles('composer.json') != ''
+        env:
+          INPUT_PHP_VERSION: ${{ inputs.php_version }}
+        run: |
+          if [ -n "$INPUT_PHP_VERSION" ]; then
+            echo "version=$INPUT_PHP_VERSION" >> "$GITHUB_OUTPUT"
+          elif [ -f .php-version ]; then
+            echo "version=$(tr -d '[:space:]' < .php-version)" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=8.4" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup PHP
         if: hashFiles('composer.json') != ''
         uses: shivammathur/setup-php@v2
         with:
-          php-version: ${{ inputs.php_version }}
+          php-version: ${{ steps.php.outputs.version }}
           tools: composer:v2
 
       - name: Resolve Node version
