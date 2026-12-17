@@ -70,9 +70,14 @@ on:
 jobs:
   review:
     # Drafts are skipped; fork PRs can't see secrets, so skip them too.
+    # Dependabot PRs are skipped as well: claude-code-action refuses bot actors,
+    # and a failed review would block auto-merge-dependabot. The aggregate
+    # dependabot-updates -> main PR is opened under a person's token, so it is
+    # still reviewed.
     if: >-
       github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
