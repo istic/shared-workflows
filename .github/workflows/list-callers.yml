@@ -1,0 +1,62 @@
+name: "[Callers] Update the Callers wiki page"
+
+# Not reusable: finds every workflow that calls this repo's reusable workflows,
+# writes the list to the job summary, and publishes it as the Callers page of
+# this repo's wiki. See scripts/list-callers.sh.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: list-callers
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  OWNERS: istic aquarion
+
+jobs:
+  list-callers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Find callers
+        env:
+          CALLERS_TOKEN: ${{ secrets.CALLERS_TOKEN }}
+          CALLERS_TOKEN_ISTIC: ${{ secrets.CALLERS_TOKEN_ISTIC }}
+          CALLERS_TOKEN_AQUARION: ${{ secrets.CALLERS_TOKEN_AQUARION }}
+        run: |
+          # shellcheck disable=SC2086 # OWNERS is a space-separated list.
+          scripts/list-callers.sh $OWNERS > "$RUNNER_TEMP/Callers.md"
+          cat "$RUNNER_TEMP/Callers.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish to the wiki
+        env:
+          WIKI_TOKEN: ${{ secrets.CALLERS_TOKEN_ISTIC || secrets.CALLERS_TOKEN }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$WIKI_TOKEN" | base64 -w0)"
+          wiki="$RUNNER_TEMP/wiki"
+          if ! git -c http.extraheader="$auth" clone --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.wiki.git" "$wiki"; then
+            echo "::error::Cannot clone the wiki. If it has no pages yet, create any page in the Wiki tab first: GitHub only creates the wiki's git repository then."
+            exit 1
+          fi
+
+          # Ignore the "Last updated" line, so a run that found nothing new commits nothing.
+          if [ -f "$wiki/Callers.md" ] && diff -q \
+            <(grep -v 'Last updated' "$wiki/Callers.md") \
+            <(grep -v 'Last updated' "$RUNNER_TEMP/Callers.md") > /dev/null; then
+            echo "The Callers page is already up to date."
+            exit 0
+          fi
+
+          cp "$RUNNER_TEMP/Callers.md" "$wiki/Callers.md"
+          cd "$wiki"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Callers.md
+          git commit -m "Update the Callers page"
+          git -c http.extraheader="$auth" push origin HEAD

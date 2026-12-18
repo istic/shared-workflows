@@ -4,6 +4,12 @@ All notable changes to the shared workflows. The format follows [Keep a Changelo
 
 Add each change under `## [Unreleased]` in the PR that makes it. Dependency bumps from Dependabot are only counted, as `Dependency updates (N)`.
 
+## [Unreleased]
+
+### Added
+
+- `list-callers.yml` and `scripts/list-callers.sh`, which list every workflow that calls one of these, with its ref, on the wiki's Callers page and in the job summary.
+
 ## [1.0.0] - 2026-12-18
 
 The first versioned release. Callers can pin `@v1` instead of `@main`; nothing else changes.
