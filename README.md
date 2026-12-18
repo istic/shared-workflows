@@ -81,7 +81,7 @@ macOS runner minutes cost more than Linux, so trigger this on pull requests and 
 
 ## claude-code-review
 
-Reviews a PR with [`anthropics/claude-code-action`](https://github.com/anthropics/claude-code-action), posting inline comments and a short summary. Draft PRs and fork PRs are skipped (forks can't read secrets).
+Reviews a PR with [`anthropics/claude-code-action`](https://github.com/anthropics/claude-code-action), posting inline comments and a short summary. Draft PRs, fork PRs (forks can't read secrets) and PRs opened by `dependabot[bot]` are skipped. `claude-code-action` refuses bot actors, so a Dependabot review would fail, and a failed check blocks [`auto-merge-dependabot`](#auto-merge-dependabot). The aggregate `dependabot-updates` → `main` PR is opened by `auto-rebase-dependabot`, not Dependabot, so it is still reviewed.
 
 The caller must trigger it on `ready_for_review` (add `opened` to also review PRs opened non-draft) and grant the permissions below, **including `id-token: write` even when `use_claude_app` is off**: reusable workflows can't request permissions conditionally, so a caller that omits it fails at startup.
 
@@ -140,13 +140,13 @@ Maintains one aggregate branch, `dependabot-updates`, by merging `main` into it 
 
 | Secret | Notes |
 | --- | --- |
-| `REBASE_TOKEN` | Optional PAT. Falls back to `github.token`, but pushes made with `github.token` don't trigger CI on the aggregate PR. The token is validated up front. |
+| `REBASE_TOKEN` | Optional PAT. Falls back to `github.token`, but pushes made with `github.token` don't trigger CI on the aggregate PR. The token is validated up front: "Token rejected by GitHub API (HTTP 401)" means it is expired or lacks access to this repo, so rotate or re-provision it. The same PAT is usually passed to `auto-merge-dependabot` as `MERGE_TOKEN`, so store it as a **Dependabot** secret as well as an Actions secret (see the [caller checklist](#caller-checklist)). |
 
 Needs `contents: write` and `pull-requests: write`.
 
 ## auto-merge-dependabot
 
-Runs only on PRs opened by Dependabot. Waits up to 15 minutes for every other check on the PR to finish (the all-passed state must hold on two polls 30 seconds apart, so a workflow that starts late isn't missed), then squash-merges it directly using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot), but only if all of them passed or were skipped. If any check failed, was cancelled or is still pending after 15 minutes, the job fails and the PR is left open.
+Runs only on PRs opened by Dependabot. Waits up to 15 minutes for every other check on the PR to finish (the all-passed state must hold on two polls 30 seconds apart, so a workflow that starts late isn't missed), then squash-merges it directly using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot), but only if all of them passed or were skipped. If any check failed, was cancelled or is still pending after 15 minutes, the job fails and the PR is left open. "Every other check" includes checks from other workflows, such as a Claude review, not only tests.
 
 It doesn't use GitHub's native auto-merge, which needs required status checks, and rulesets aren't available on private repos in a free organisation.
 
@@ -162,7 +162,8 @@ Most past failures of this workflow were a caller setting that didn't match what
 
 - **Trigger:** `pull_request` (types `opened`, `synchronize`, `reopened`) on the branches Dependabot targets, usually `main` and `dependabot-updates`. Not `pull_request_target`, which fails to start on public repos.
 - **Permissions:** the five above, on the calling job. With fewer, every run ends in `startup_failure`.
-- **Secret:** pass `MERGE_TOKEN: ${{ secrets.REBASE_TOKEN }}` (or another PAT). Runs triggered by Dependabot only receive **Dependabot** secrets, so store the token under Settings → Secrets and variables → **Dependabot** as well as under Actions.
+- **Secret:** pass `MERGE_TOKEN: ${{ secrets.REBASE_TOKEN }}` (or another PAT). Runs triggered by Dependabot only receive **Dependabot** secrets, so store the token under Settings → Secrets and variables → **Dependabot** as well as under Actions. With only the Actions copy, the job fails with "MERGE_TOKEN is missing". Whatever provisions secrets across repos needs permission to write Dependabot secrets, not just Actions secrets.
+- **Other workflows:** every workflow that runs on Dependabot PRs must pass or skip. One that fails, or never finishes, blocks the merge.
 - **Rulesets:** no "Protect dependabot" ruleset on `dependabot-updates`. `auto-rebase-dependabot` is the only thing that pushes there, and that ruleset rejects its pushes. `create-standard-rulesets.sh` deletes it.
 
 ```yaml
@@ -188,6 +189,13 @@ jobs:
     secrets:
       MERGE_TOKEN: ${{ secrets.REBASE_TOKEN }}
 ```
+
+### Troubleshooting
+
+- **Caller changes don't apply.** A Dependabot PR runs the caller as it is on its base branch, because Dependabot's branch doesn't carry your change. A change to the caller only takes effect on Dependabot PRs once it has reached `dependabot-updates`. If `auto-rebase-dependabot` is failing (e.g. a 401), the old caller keeps running.
+- **"Base branch was modified".** Two Dependabot PRs merged into `dependabot-updates` at the same moment. Re-run the failed job. `@dependabot rebase` does nothing when the PR is already up to date.
+- **A fix here doesn't reach a stuck PR.** Re-running a job reuses the version of the shared workflow from the original run. To pick up a newer version, the PR needs a new commit: comment `@dependabot recreate`.
+- **Broken dependency sets.** Before [#42](https://github.com/istic/shared-workflows/pull/42), PRs were merged even when their tests failed, so some `dependabot-updates` branches carry conflicting versions (e.g. an OpenTelemetry peer-dependency conflict). If the aggregate PR fails to install, check the dependency set on `dependabot-updates` itself (e.g. a clean install) before blaming the latest Dependabot PR.
 
 ## auto-manage-artifacts
 
