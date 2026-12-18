@@ -12,7 +12,7 @@ Reusable GitHub Actions workflows (`workflow_call`) shared across the `istic` re
 | [`auto-merge-dependabot.yml`](#auto-merge-dependabot) | Merge Dependabot PRs once their checks pass |
 | [`auto-manage-artifacts.yml`](#auto-manage-artifacts) | Delete workflow artifacts older than 7 days |
 
-`lint-actions.yml` is not reusable: it runs actionlint on this repo's own workflows.
+`lint-actions.yml` and `release.yml` are not reusable: one runs actionlint on this repo's own workflows, the other [cuts a release](#cutting-a-release).
 
 ## Using a workflow
 
@@ -31,12 +31,33 @@ permissions:
 
 jobs:
   tests:
-    uses: istic/shared-workflows/.github/workflows/laravel-tests.yml@main
+    uses: istic/shared-workflows/.github/workflows/laravel-tests.yml@v1
     with:
       php_versions: '["8.4","8.5"]'
 ```
 
 Pass secrets explicitly, or use `secrets: inherit`.
+
+## Versioning
+
+Pin a major version tag, `@v1`, not `@main`. The tag moves to each new `v1.x.y` release, so callers get fixes and new optional inputs without changing anything, and `main` can change without breaking them. Pin a full version (`@v1.2.0`) or a commit SHA to stop even that. What changed in each release is in [`CHANGELOG.md`](CHANGELOG.md) and on the Releases page.
+
+A release is **major** when a caller that worked before might have to change, or might start failing. That includes:
+
+- removing or renaming a workflow, input, secret or output;
+- adding a required input or secret, or a permission the caller must grant (reusable workflows can't request permissions themselves, so the run fails at startup);
+- changing an input's default, or the trigger, branch or file layout a workflow assumes, in a way that changes what an existing caller does;
+- renaming a job or a matrix entry, which changes the check names that rulesets and `auto-merge-dependabot` see.
+
+A new workflow or a new optional input is **minor**. Fixes, documentation and Dependabot bumps of the actions used inside are **patch**.
+
+### Cutting a release
+
+1. In the PRs that make changes, add them under `## [Unreleased]` in `CHANGELOG.md`.
+2. In a release PR, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and merge it.
+3. Run **[Release] Tag a version** (`release.yml`) from the Actions tab with the bump type, or `gh workflow run release.yml -f version_bump=minor`. It works out the next version from the latest `vX.Y.Z` tag, fails if `CHANGELOG.md` on `main` has no section for it, then tags `main`, force-moves `vX` to the same commit, and publishes a GitHub release with that section as its notes.
+
+For a major release, update the callers to `@v<new>` afterwards. Dependabot (`github-actions`) in a caller should also open these PRs. Don't add a tag ruleset that blocks updating `v*` tags, or the major tag can't move.
 
 ## laravel-tests
 
@@ -92,7 +113,7 @@ on:
 
 jobs:
   review:
-    uses: istic/shared-workflows/.github/workflows/claude-code-review.yml@main
+    uses: istic/shared-workflows/.github/workflows/claude-code-review.yml@v1
     secrets: inherit
     permissions:
       contents: read
@@ -178,7 +199,7 @@ permissions:
 
 jobs:
   automerge:
-    uses: istic/shared-workflows/.github/workflows/auto-merge-dependabot.yml@main
+    uses: istic/shared-workflows/.github/workflows/auto-merge-dependabot.yml@v1
     permissions:
       contents: write
       pull-requests: write

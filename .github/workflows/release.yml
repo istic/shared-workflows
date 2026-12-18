@@ -1,0 +1,115 @@
+name: "[Release] Tag a version"
+
+# Not reusable: cuts a release of this repository. Tags main's head as the
+# next vX.Y.Z, moves the floating major tag (vX) to it, and publishes a GitHub
+# release whose notes are that version's CHANGELOG.md section.
+on:
+  workflow_dispatch:
+    inputs:
+      version_bump:
+        description: "Version bump type"
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: shared-workflows-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Calculate next version
+        id: version
+        env:
+          VERSION_BUMP: ${{ inputs.version_bump }}
+        run: |
+          LATEST_TAG=$(git tag -l 'v*.*.*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          LATEST_TAG=${LATEST_TAG:-v0.0.0}
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${LATEST_TAG#v}"
+
+          case "$VERSION_BUMP" in
+            major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+            minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+            patch) PATCH=$((PATCH + 1)) ;;
+          esac
+
+          if [ "$MAJOR" -eq 0 ]; then
+            echo "::error::The first release must be a major bump (v1.0.0): callers pin the major tag, and v0 would not mean stable."
+            exit 1
+          fi
+
+          if [ "$LATEST_TAG" != "v0.0.0" ] && [ -z "$(git log --oneline "$LATEST_TAG"..HEAD)" ]; then
+            echo "::error::main has no commits since $LATEST_TAG."
+            exit 1
+          fi
+
+          {
+            echo "previous=$LATEST_TAG"
+            echo "version=${MAJOR}.${MINOR}.${PATCH}"
+            echo "tag=v${MAJOR}.${MINOR}.${PATCH}"
+            echo "major_tag=v${MAJOR}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing v${MAJOR}.${MINOR}.${PATCH} (previous: $LATEST_TAG)"
+
+      - name: Extract the changelog entry
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v version="$VERSION" '
+            index($0, "## [" version "]") == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found && /^\[[^]]+\]: / { exit }
+            found { print }
+          ' CHANGELOG.md > release_notes.md
+
+          if ! grep -q '[^[:space:]]' release_notes.md; then
+            echo "::error::CHANGELOG.md on main has no entry for ## [$VERSION]. Rename ## [Unreleased] to ## [$VERSION] - YYYY-MM-DD in a PR, merge it, then run this again."
+            exit 1
+          fi
+          cat release_notes.md
+
+      - name: Tag and move the major tag
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          MAJOR_TAG: ${{ steps.version.outputs.major_tag }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            echo "::error::$TAG already exists."
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git tag -a "$TAG" -m "Release $TAG"
+          git tag -fa "$MAJOR_TAG" -m "Latest $MAJOR_TAG release: $TAG"
+          git push origin "refs/tags/$TAG"
+          git push --force origin "refs/tags/$MAJOR_TAG"
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          if [ "$PREVIOUS" != "v0.0.0" ]; then
+            printf '\n**Full changelog**: %s/%s/compare/%s...%s\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$PREVIOUS" "$TAG" >> release_notes.md
+          fi
+          gh release create "$TAG" --title "$TAG" --notes-file release_notes.md --verify-tag --latest
