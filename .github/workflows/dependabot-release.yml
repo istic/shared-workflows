@@ -1,0 +1,277 @@
+name: "[Auto] Release Dependabot Updates"
+
+# The weekly release: brings dependabot-updates up to date with main, waits for
+# every check on the aggregate PR to pass, merges it into main, then starts the
+# caller's own release workflow as a fresh run on main.
+#
+# The release is started with `gh workflow run --ref main` rather than called
+# as a job of this run. A called workflow uses the workflow files from the
+# commit this run started on, i.e. main *before* the merge, so a merge that
+# changed the release workflow itself would be released with the old one.
+on:
+  workflow_call:
+    inputs:
+      version_bump:
+        description: "patch, minor or major."
+        type: string
+        required: false
+        default: "patch"
+      merge_dependabot:
+        description: "Merge dependabot-updates into main before releasing. False releases main as it is."
+        type: boolean
+        required: false
+        default: true
+      release_workflow:
+        description: "File name of the caller's release workflow under .github/workflows. It must accept workflow_dispatch with a version_bump input."
+        type: string
+        required: false
+        default: "release.yml"
+      ignore_checks:
+        description: "Check names to ignore on the aggregate PR, one per line. A listed check may fail or never finish without blocking the merge."
+        type: string
+        required: false
+        default: ""
+      check_timeout_minutes:
+        description: "How long to wait for the aggregate PR's checks before giving up."
+        type: number
+        required: false
+        default: 30
+      merge_method:
+        description: "merge, squash or rebase. merge keeps each Dependabot bump as its own commit on main."
+        type: string
+        required: false
+        default: "merge"
+      wait_for_release:
+        description: "Wait for the release run to finish, so this run fails when the release does."
+        type: boolean
+        required: false
+        default: true
+      php_version:
+        description: "Passed to auto-rebase-dependabot for composer.lock regeneration."
+        type: string
+        required: false
+        default: ""
+      node_version:
+        description: "Passed to auto-rebase-dependabot for JS lockfile regeneration."
+        type: string
+        required: false
+        default: ""
+    secrets:
+      MERGE_TOKEN:
+        description: "PAT that pushes to dependabot-updates and merges into main. Required: with github.token, CI on the aggregate PR and on main never runs."
+        required: true
+
+jobs:
+  # Merges main into dependabot-updates (regenerating lockfiles on a conflict)
+  # and makes sure the aggregate PR exists. The same workflow runs nightly.
+  sync:
+    if: inputs.merge_dependabot
+    uses: istic/shared-workflows/.github/workflows/auto-rebase-dependabot.yml@v1
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      php_version: ${{ inputs.php_version }}
+      node_version: ${{ inputs.node_version }}
+    secrets:
+      REBASE_TOKEN: ${{ secrets.MERGE_TOKEN }}
+
+  merge:
+    needs: sync
+    if: inputs.merge_dependabot
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - name: Find the aggregate PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.MERGE_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          compare=$(gh api "repos/${REPO}/compare/main...dependabot-updates" --jq '.ahead_by') || {
+            echo "dependabot-updates does not exist; nothing to merge."
+            echo "number=" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [[ "$compare" == "0" ]]; then
+            echo "dependabot-updates has nothing main lacks; nothing to merge."
+            echo "number=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          number=$(gh pr list -R "$REPO" --head dependabot-updates --base main --state open --json number --jq '.[0].number // empty')
+          if [[ -z "$number" ]]; then
+            echo "::error::dependabot-updates is ${compare} commits ahead of main but has no open PR. auto-rebase-dependabot should have opened one; check the sync job."
+            exit 1
+          fi
+          echo "Aggregate PR: #${number} (${compare} commits ahead)"
+          echo "number=${number}" >> "$GITHUB_OUTPUT"
+
+      - name: Mark the PR ready for review
+        if: steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ secrets.MERGE_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          if [[ "$(gh pr view "$PR" -R "$REPO" --json isDraft --jq '.isDraft')" == "true" ]]; then
+            gh pr ready "$PR" -R "$REPO"
+            # GUESS: a workflow triggered by ready_for_review can take a while
+            # to register its check. The settle loop below also needs two
+            # matching polls, but give late starters a head start.
+            sleep 60
+          fi
+
+      # Same settle loop as auto-merge-dependabot, without the self-exclusion
+      # (this run's own checks aren't on the PR). Not `gh pr checks --watch`:
+      # straight after a push it sees no checks and exits as if all passed.
+      - name: Wait for checks to pass
+        id: checks
+        if: steps.pr.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ secrets.MERGE_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          IGNORE_CHECKS: ${{ inputs.ignore_checks }}
+          TIMEOUT_MINUTES: ${{ inputs.check_timeout_minutes }}
+        run: |
+          set -uo pipefail
+          ignore=$(jq -Rn '[inputs | gsub("^\\s+|\\s+$"; "") | select(length > 0)]' <<<"$IGNORE_CHECKS")
+          # $ignore is a jq variable, not a shell one.
+          # shellcheck disable=SC2016
+          others='[.[] | select(.name as $n | $ignore | index($n) | not)]'
+          head_sha=$(gh pr view "$PR" -R "$REPO" --json headRefOid --jq '.headRefOid')
+          polls=$(( TIMEOUT_MINUTES * 2 ))
+          echo "Waiting up to ${TIMEOUT_MINUTES} minutes for checks on PR #${PR} at ${head_sha}..."
+          passed_total=""
+          for _ in $(seq 1 "$polls"); do
+            current_sha=$(gh pr view "$PR" -R "$REPO" --json headRefOid --jq '.headRefOid') || current_sha="$head_sha"
+            if [[ "$current_sha" != "$head_sha" ]]; then
+              echo "PR head moved from ${head_sha} to ${current_sha}; waiting on the new commit's checks."
+              head_sha="$current_sha"
+              passed_total=""
+            fi
+            checks=$(gh pr checks "$PR" -R "$REPO" --json name,bucket) || true
+            if ! summary=$(jq -er --argjson ignore "$ignore" \
+                  "$others"' | "\(length) \([.[] | select(.bucket == "pending")] | length)"' \
+                <<<"$checks" 2>/dev/null); then
+              summary="unknown"
+            fi
+            read -r total pending <<<"$summary"
+            if [[ "$summary" != "unknown" && "$total" -gt 0 && "$pending" == "0" ]]; then
+              not_passed=$(jq -r --argjson ignore "$ignore" \
+                "$others"' | [.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.name) (\(.bucket))"] | join(", ")' \
+                <<<"$checks")
+              if [[ -n "$not_passed" ]]; then
+                echo "::error::Not merging PR #${PR}: checks did not pass: ${not_passed}"
+                exit 1
+              fi
+              if [[ "$passed_total" == "$total" ]]; then
+                echo "All ${total} checks passed on two polls in a row"
+                echo "head_sha=${head_sha}" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "All ${total} checks passed; confirming no late checks appear"
+              passed_total="$total"
+              sleep 30
+              continue
+            fi
+            passed_total=""
+            echo "Checks: ${total:-?}, pending: ${pending:-?}"
+            sleep 30
+          done
+          echo "::error::Not merging PR #${PR}: checks were still pending after ${TIMEOUT_MINUTES} minutes."
+          exit 1
+
+      - name: Merge into main
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.MERGE_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.checks.outputs.head_sha }}
+          MERGE_METHOD: ${{ inputs.merge_method }}
+        run: |
+          set -uo pipefail
+          if [[ -z "$PR" ]]; then
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          case "$MERGE_METHOD" in
+            merge | squash | rebase) ;;
+            *) echo "::error::merge_method must be merge, squash or rebase, not '${MERGE_METHOD}'."; exit 1 ;;
+          esac
+          # --match-head-commit: merge only the commit whose checks passed.
+          # Retried because a Dependabot PR merging at the same moment can
+          # fail this with "Base branch was modified".
+          for attempt in 1 2 3; do
+            if out=$(gh pr merge "$PR" -R "$REPO" "--${MERGE_METHOD}" --match-head-commit "$HEAD_SHA" 2>&1); then
+              echo "$out"
+              echo "merged=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "$out"
+            if ! grep -qi "base branch was modified" <<<"$out"; then
+              break
+            fi
+            echo "Attempt ${attempt}: base branch was modified, retrying in 15s"
+            sleep 15
+          done
+          echo "::error::Could not merge PR #${PR}."
+          exit 1
+
+  release:
+    needs: [sync, merge]
+    # Scheduled runs release only when something was merged. A manual run
+    # releases even with nothing to merge, as the per-repo copies did.
+    if: |
+      !failure() && !cancelled() &&
+      (needs.merge.outputs.merged == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      # workflow_dispatch is one of the few events github.token may trigger.
+      actions: write
+    steps:
+      - name: Start the release on main
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE_WORKFLOW: ${{ inputs.release_workflow }}
+          VERSION_BUMP: ${{ inputs.version_bump }}
+        run: |
+          set -euo pipefail
+          case "$VERSION_BUMP" in
+            patch | minor | major) ;;
+            *) echo "::error::version_bump must be patch, minor or major, not '${VERSION_BUMP}'."; exit 1 ;;
+          esac
+          started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run "$RELEASE_WORKFLOW" -R "$REPO" --ref main -f "version_bump=${VERSION_BUMP}"
+          echo "Started ${RELEASE_WORKFLOW} on main (${VERSION_BUMP})"
+          # gh workflow run doesn't return the run it created; find it.
+          run_id=""
+          for _ in $(seq 1 12); do
+            sleep 5
+            run_id=$(gh run list -R "$REPO" --workflow "$RELEASE_WORKFLOW" --event workflow_dispatch --branch main \
+              --json databaseId,createdAt -L 10 \
+              --jq "[.[] | select(.createdAt >= \"${started_at}\")] | sort_by(.createdAt) | .[0].databaseId // empty")
+            [[ -n "$run_id" ]] && break
+          done
+          if [[ -z "$run_id" ]]; then
+            echo "::warning::Started ${RELEASE_WORKFLOW} but couldn't find its run to follow."
+          else
+            echo "Release run: ${GITHUB_SERVER_URL}/${REPO}/actions/runs/${run_id}"
+          fi
+          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the release
+        if: inputs.wait_for_release && steps.dispatch.outputs.run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ steps.dispatch.outputs.run_id }}
+        run: gh run watch "$RUN_ID" -R "$REPO" --exit-status --interval 30

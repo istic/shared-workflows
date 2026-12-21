@@ -4,6 +4,12 @@ All notable changes to the shared workflows. The format follows [Keep a Changelo
 
 Add each change under `## [Unreleased]` in the PR that makes it. Dependency bumps from Dependabot are only counted, as `Dependency updates (N)`.
 
+## [Unreleased]
+
+### Added
+
+- `dependabot-release`, the weekly release of `dependabot-updates`, to replace the per-repo `dependabot-make-release.yml` copies. It waits for checks with the auto-merge settle loop, can ignore listed checks, merges only the tested commit, and starts the caller's release as a new run on `main` so it uses the merged workflow files.
+
 ## [1.0.0] - 2026-12-18
 
 The first versioned release. Callers can pin `@v1` instead of `@main`; nothing else changes.

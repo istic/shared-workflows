@@ -218,6 +218,69 @@ jobs:
 - **A fix here doesn't reach a stuck PR.** Re-running a job reuses the version of the shared workflow from the original run. To pick up a newer version, the PR needs a new commit: comment `@dependabot recreate`.
 - **Broken dependency sets.** Before [#42](https://github.com/istic/shared-workflows/pull/42), PRs were merged even when their tests failed, so some `dependabot-updates` branches carry conflicting versions (e.g. an OpenTelemetry peer-dependency conflict). If the aggregate PR fails to install, check the dependency set on `dependabot-updates` itself (e.g. a clean install) before blaming the latest Dependabot PR.
 
+## dependabot-release
+
+The weekly release, replacing each repo's own `dependabot-make-release.yml`. It runs `auto-rebase-dependabot` to bring `dependabot-updates` up to date with `main`, marks the aggregate PR ready, waits for its checks, merges it into `main`, then starts the caller's release workflow as a new run on `main` (`gh workflow run --ref main`). A scheduled run with nothing to merge releases nothing; a manual run releases anyway.
+
+Starting the release as a new run, rather than calling it as a job, means it uses the workflow files on `main` after the merge. A called release uses the files from before the merge, so a merge that changed the release workflow was released with the old one.
+
+Checks are waited on with the same loop as `auto-merge-dependabot` (all passed on two polls 30 seconds apart), not `gh pr checks --watch`, which sees no checks straight after a push and exits as if they passed. Only the commit whose checks passed is merged, and a "Base branch was modified" failure is retried.
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `version_bump` | `patch` | `patch`, `minor` or `major`. |
+| `merge_dependabot` | `true` | `false` skips the merge and releases `main` as it is (manual runs only). |
+| `release_workflow` | `release.yml` | The caller's release workflow. It must accept `workflow_dispatch` with a `version_bump` input. |
+| `ignore_checks` | `""` | Check names to ignore on the aggregate PR, one per line. |
+| `check_timeout_minutes` | `30` | |
+| `merge_method` | `merge` | `merge` keeps each bump as its own commit on `main`. |
+| `wait_for_release` | `true` | Follow the release run, so this run fails when the release does. |
+| `php_version`, `node_version` | `""` | Passed to `auto-rebase-dependabot`. |
+
+| Secret | Notes |
+| --- | --- |
+| `MERGE_TOKEN` | Required PAT, usually `REBASE_TOKEN`. It pushes to `dependabot-updates` and merges into `main`, so CI runs on both. |
+
+The calling job needs `contents: write`, `pull-requests: write` and `actions: write`.
+
+```yaml
+# .github/workflows/dependabot-make-release.yml in a consumer repo
+name: "[Dependabot] Make Release"
+on:
+  schedule:
+    - cron: "0 3 * * 1" # Monday 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      merge_dependabot:
+        description: "Merge dependabot-updates into main first"
+        type: boolean
+        default: true
+      version_bump:
+        description: "Version bump type"
+        type: choice
+        default: patch
+        options: [patch, minor, major]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: istic/shared-workflows/.github/workflows/dependabot-release.yml@v1
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    with:
+      version_bump: ${{ inputs.version_bump || 'patch' }}
+      merge_dependabot: ${{ github.event_name == 'schedule' || inputs.merge_dependabot }}
+      # release_workflow: deploy-create-release-tag.yml
+      # ignore_checks: |
+      #   Claude Code Review / claude-review
+    secrets:
+      MERGE_TOKEN: ${{ secrets.REBASE_TOKEN }}
+```
+
 ## auto-manage-artifacts
 
 Deletes workflow artifacts in the calling repo that are more than 7 days old. No inputs or secrets; typically called on a `schedule`. It declares no permissions of its own, so the caller must grant `actions: write`.
