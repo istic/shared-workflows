@@ -62,9 +62,36 @@ on:
         required: true
 
 jobs:
+  # Fail on a bad input before anything is merged.
+  validate:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check inputs
+        env:
+          VERSION_BUMP: ${{ inputs.version_bump }}
+          MERGE_METHOD: ${{ inputs.merge_method }}
+          RELEASE_WORKFLOW: ${{ inputs.release_workflow }}
+        run: |
+          ok=true
+          case "$VERSION_BUMP" in
+            patch | minor | major) ;;
+            *) echo "::error::version_bump must be patch, minor or major, not '${VERSION_BUMP}'."; ok=false ;;
+          esac
+          case "$MERGE_METHOD" in
+            merge | squash | rebase) ;;
+            *) echo "::error::merge_method must be merge, squash or rebase, not '${MERGE_METHOD}'."; ok=false ;;
+          esac
+          if [[ -z "$RELEASE_WORKFLOW" ]]; then
+            echo "::error::release_workflow must not be empty."
+            ok=false
+          fi
+          [[ "$ok" == "true" ]]
+
   # Merges main into dependabot-updates (regenerating lockfiles on a conflict)
   # and makes sure the aggregate PR exists. The same workflow runs nightly.
   sync:
+    needs: validate
     if: inputs.merge_dependabot
     uses: istic/shared-workflows/.github/workflows/auto-rebase-dependabot.yml@v1
     permissions:
@@ -92,22 +119,32 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          compare=$(gh api "repos/${REPO}/compare/main...dependabot-updates" --jq '.ahead_by') || {
-            echo "dependabot-updates does not exist; nothing to merge."
-            echo "number=" >> "$GITHUB_OUTPUT"
-            exit 0
-          }
-          if [[ "$compare" == "0" ]]; then
-            echo "dependabot-updates has nothing main lacks; nothing to merge."
+          # Only a 404 means the branch is missing; any other failure (expired
+          # token, rate limit, 5xx) must fail the run, not look like "no updates".
+          if ! err=$(gh api "repos/${REPO}/branches/dependabot-updates" --silent 2>&1); then
+            if grep -q "HTTP 404" <<<"$err"; then
+              echo "dependabot-updates does not exist; nothing to merge."
+              echo "number=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::Could not read the dependabot-updates branch: ${err}"
+            exit 1
+          fi
+          # Compare content, not commits: after main overtakes every bump, the
+          # sync leaves a merge commit with main's tree, which is "ahead" but
+          # changes nothing (and auto-rebase-dependabot opens no PR for it).
+          changed=$(gh api "repos/${REPO}/compare/main...dependabot-updates" --jq '.files | length')
+          if [[ "$changed" == "0" ]]; then
+            echo "dependabot-updates changes nothing main lacks; nothing to merge."
             echo "number=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           number=$(gh pr list -R "$REPO" --head dependabot-updates --base main --state open --json number --jq '.[0].number // empty')
           if [[ -z "$number" ]]; then
-            echo "::error::dependabot-updates is ${compare} commits ahead of main but has no open PR. auto-rebase-dependabot should have opened one; check the sync job."
+            echo "::error::dependabot-updates changes ${changed} files but has no open PR. auto-rebase-dependabot should have opened one; check the sync job."
             exit 1
           fi
-          echo "Aggregate PR: #${number} (${compare} commits ahead)"
+          echo "Aggregate PR: #${number} (${changed} files changed)"
           echo "number=${number}" >> "$GITHUB_OUTPUT"
 
       - name: Mark the PR ready for review
@@ -201,10 +238,6 @@ jobs:
             echo "merged=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          case "$MERGE_METHOD" in
-            merge | squash | rebase) ;;
-            *) echo "::error::merge_method must be merge, squash or rebase, not '${MERGE_METHOD}'."; exit 1 ;;
-          esac
           # --match-head-commit: merge only the commit whose checks passed.
           # Retried because a Dependabot PR merging at the same moment can
           # fail this with "Base branch was modified".
@@ -225,7 +258,7 @@ jobs:
           exit 1
 
   release:
-    needs: [sync, merge]
+    needs: [validate, sync, merge]
     # Scheduled runs release only when something was merged. A manual run
     # releases even with nothing to merge, as the per-repo copies did.
     if: |
@@ -245,10 +278,6 @@ jobs:
           VERSION_BUMP: ${{ inputs.version_bump }}
         run: |
           set -euo pipefail
-          case "$VERSION_BUMP" in
-            patch | minor | major) ;;
-            *) echo "::error::version_bump must be patch, minor or major, not '${VERSION_BUMP}'."; exit 1 ;;
-          esac
           started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run "$RELEASE_WORKFLOW" -R "$REPO" --ref main -f "version_bump=${VERSION_BUMP}"
           echo "Started ${RELEASE_WORKFLOW} on main (${VERSION_BUMP})"
