@@ -1,0 +1,20 @@
+name: "[Review] Claude Code on this repo"
+
+# Reviews pull requests to shared-workflows itself with the reusable
+# claude-code-review.yml. It calls the local copy rather than @v1, so a PR
+# that changes the review workflow is reviewed by its own new version.
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  review:
+    uses: ./.github/workflows/claude-code-review.yml
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write # OIDC for workload identity federation (no stored secret)
