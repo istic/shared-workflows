@@ -1,6 +1,7 @@
 name: "[Debug] REBASE_TOKEN diagnosis"
 on:
-  workflow_dispatch:
+  push:
+    branches: [claude/project-thread-dos003]
 permissions:
   contents: read
 jobs:
