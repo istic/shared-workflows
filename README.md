@@ -226,14 +226,7 @@ Deletes workflow artifacts in the calling repo that are more than 7 days old. No
 
 The wiki's [Callers](https://github.com/istic/shared-workflows/wiki/Callers) page lists every workflow that calls one of these, with the ref it pins, so a repo still on `@main` or one a major release would break is easy to find. `list-callers.yml` rebuilds it every Monday (or run **[Callers] Update the Callers wiki page** by hand), from `scripts/list-callers.sh`. It reads `.github/workflows/` on the default branch of every non-archived, non-fork repo owned by `istic` and `aquarion` (the `OWNERS` variable in the workflow), and also writes the list to the run's job summary. The wiki is public, so the page names private repos too.
 
-It needs tokens that can read every repo, private ones included, because `github.token` can only read this one:
-
-| Secret | Notes |
-| --- | --- |
-| `CALLERS_TOKEN` | Used for any owner without its own token below. A classic token with the `repo` scope, from an account that can read both owners' repos, is enough on its own. |
-| `CALLERS_TOKEN_ISTIC` / `CALLERS_TOKEN_AQUARION` | Optional, per owner. A fine-grained token covers one owner only, so with those set one per owner: Contents and Metadata read on all its repos. For `aquarion` (a user) it must be that user's token, or only public repos are listed. |
-
-The token for `istic` (`CALLERS_TOKEN_ISTIC`, else `CALLERS_TOKEN`) also pushes the page, so it needs Contents write on this repo. GitHub only creates a wiki's git repository once it has a page, so create any page in the Wiki tab before the first run. The run fails without publishing anything if any repo can't be read, so the page is never a partial list. To list callers locally, `GH_TOKEN=... scripts/list-callers.sh istic aquarion`.
+It uses this repo's `REBASE_TOKEN` secret, the same PAT the Dependabot callers use, because `github.token` can only read this one. That token must be able to read every repo of both owners, private ones included (a classic token with the `repo` scope does this), and it also pushes the page, so it needs Contents write on this repo. GitHub only creates a wiki's git repository once it has a page, so create any page in the Wiki tab before the first run. The run fails without publishing anything if any repo can't be read, so the page is never a partial list. To list callers locally, `GH_TOKEN=... scripts/list-callers.sh istic aquarion`.
 
 ## create-standard-rulesets
 

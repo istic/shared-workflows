@@ -26,9 +26,7 @@ jobs:
 
       - name: Find callers
         env:
-          CALLERS_TOKEN: ${{ secrets.CALLERS_TOKEN }}
-          CALLERS_TOKEN_ISTIC: ${{ secrets.CALLERS_TOKEN_ISTIC }}
-          CALLERS_TOKEN_AQUARION: ${{ secrets.CALLERS_TOKEN_AQUARION }}
+          CALLERS_TOKEN: ${{ secrets.REBASE_TOKEN }}
         run: |
           # shellcheck disable=SC2086 # OWNERS is a space-separated list.
           scripts/list-callers.sh $OWNERS > "$RUNNER_TEMP/Callers.md"
@@ -36,7 +34,7 @@ jobs:
 
       - name: Publish to the wiki
         env:
-          WIKI_TOKEN: ${{ secrets.CALLERS_TOKEN_ISTIC || secrets.CALLERS_TOKEN }}
+          WIKI_TOKEN: ${{ secrets.REBASE_TOKEN }}
         run: |
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$WIKI_TOKEN" | base64 -w0)"
           wiki="$RUNNER_TEMP/wiki"
