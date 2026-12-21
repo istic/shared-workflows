@@ -4,7 +4,7 @@ All notable changes to the shared workflows. The format follows [Keep a Changelo
 
 Add each change under `## [Unreleased]` in the PR that makes it. Dependency bumps from Dependabot are only counted, as `Dependency updates (N)`.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-21
 
 ### Added
 
