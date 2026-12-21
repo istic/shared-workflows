@@ -152,7 +152,7 @@ Federation is configured in the Claude Console (workload identity settings): reg
 
 ## auto-rebase-dependabot
 
-Maintains one aggregate branch, `dependabot-updates`, by merging `main` into it (creating it from `main` if missing), then opens a draft PR titled "🛡️ dependabot updates" if one doesn't exist and the branch differs from `main`. If the merge conflicts only in lockfiles (`poetry.lock`, `composer.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`), they are regenerated.
+Maintains one aggregate branch, `dependabot-updates`, by merging `main` into it (creating it from `main` if missing), then opens a draft PR titled "🛡️ dependabot updates" if one doesn't exist and the branch differs from `main`. If the merge conflicts only in lockfiles (`poetry.lock`, `composer.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`), they are regenerated. `composer.lock` is regenerated with `--ignore-platform-req='ext-*'`, because the runner doesn't have every PHP extension the project needs at runtime.
 
 | Input | Default | Notes |
 | --- | --- | --- |
@@ -161,7 +161,7 @@ Maintains one aggregate branch, `dependabot-updates`, by merging `main` into it 
 
 | Secret | Notes |
 | --- | --- |
-| `REBASE_TOKEN` | Optional PAT. Falls back to `github.token`, but pushes made with `github.token` don't trigger CI on the aggregate PR. The token is validated up front: "Token rejected by GitHub API (HTTP 401)" means it is expired or lacks access to this repo, so rotate or re-provision it. The same PAT is usually passed to `auto-merge-dependabot` as `MERGE_TOKEN`, so store it as a **Dependabot** secret as well as an Actions secret (see the [caller checklist](#caller-checklist)). |
+| `REBASE_TOKEN` | PAT that pushes `dependabot-updates` and opens its PR. The job fails with "REBASE_TOKEN is missing" if it's empty: pushes made with `github.token` don't trigger CI on the aggregate PR, so the Monday release would have no results to go on. The token is validated up front: "Token rejected by GitHub API (HTTP 401)" means it is expired or lacks access to this repo, so rotate or re-provision it. The same PAT is usually passed to `auto-merge-dependabot` as `MERGE_TOKEN`, so store it as a **Dependabot** secret as well as an Actions secret (see the [caller checklist](#caller-checklist)). |
 
 Needs `contents: write` and `pull-requests: write`.
 
@@ -170,6 +170,8 @@ Needs `contents: write` and `pull-requests: write`.
 Runs only on PRs opened by Dependabot. Waits up to 15 minutes for every other check on the PR to finish (the all-passed state must hold on two polls 30 seconds apart, so a workflow that starts late isn't missed), then squash-merges it directly using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot), but only if all of them passed or were skipped. If any check failed, was cancelled or is still pending after 15 minutes, the job fails and the PR is left open. "Every other check" includes checks from other workflows, such as a Claude review, not only tests.
 
 It doesn't use GitHub's native auto-merge, which needs required status checks, and rulesets aren't available on private repos in a free organisation.
+
+Merges into the same base branch run one at a time (a `concurrency` group with `queue: max`, so up to 100 runs wait rather than being cancelled). If the base branch still moves between the check and the merge, for example because someone pushed to it, the merge is retried up to 5 times with a growing delay. The merge is pinned to the commit whose checks passed, so a commit pushed while the job waited is never merged unchecked; it gets its own run.
 
 | Secret | Notes |
 | --- | --- |

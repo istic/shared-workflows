@@ -22,6 +22,16 @@ jobs:
     # branch" they become the actor, and the PR should still be merged.
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    # One merge at a time per base branch in this repo. Several Dependabot PRs
+    # usually open together; merged in parallel, every merge after the first
+    # fails with "Base branch was modified". Concurrency groups are already
+    # scoped to the repository. queue: max keeps every waiting run (up to 100):
+    # the default queue keeps only the newest pending run and cancels the rest,
+    # which would silently drop merges.
+    concurrency:
+      group: auto-merge-dependabot-${{ github.event.pull_request.base.ref }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       pull-requests: write
       contents: write
@@ -59,6 +69,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Wait for checks to pass
+        id: checks
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -109,6 +120,10 @@ jobs:
               fi
               if [[ "$passed_total" == "$total" ]]; then
                 echo "All ${total} other checks passed on two polls in a row"
+                # The head these checks ran on, so a retried merge can refuse
+                # a newer, unchecked head.
+                head_sha=$(gh pr view "${PR}" -R "${REPO}" --json headRefOid --jq .headRefOid)
+                echo "head_sha=${head_sha}" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
               echo "All ${total} other checks passed; confirming no late checks appear"
@@ -123,9 +138,78 @@ jobs:
           echo "::error::Not merging PR #${PR}: checks were still pending after 15 minutes."
           exit 1
 
+      # The action verifies the PR (Dependabot-only, signed commits), approves
+      # it, then merges. Its failure is handled by the next two steps.
       - name: Merge dependabot PR
+        id: merge
+        continue-on-error: true
         uses: fastify/github-action-merge-dependabot@v3
         with:
           github-token: ${{ secrets.MERGE_TOKEN }}
           merge-method: squash
           use-github-auto-merge: false
+
+      # merge_failed is only set once every verification has passed, so the
+      # only thing left to retry is the merge call itself. The concurrency
+      # group stops this workflow racing itself, but a person, another
+      # workflow or a Dependabot PR on another base can still move the base.
+      - name: Retry merge if the base branch moved
+        if: steps.merge.outputs.merge_status == 'merge_failed'
+        env:
+          GH_TOKEN: ${{ secrets.MERGE_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.checks.outputs.head_sha }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            state=$(gh api "repos/${REPO}/pulls/${PR}" --jq 'if .merged then "merged" else .state end')
+            case "$state" in
+              merged)
+                echo "PR #${PR} is merged."
+                exit 0
+                ;;
+              closed)
+                echo "::error::PR #${PR} was closed without merging; not merging."
+                exit 1
+                ;;
+            esac
+
+            # sha pins the merge to the head whose checks passed. Without it a
+            # push made while this job waited would be merged unchecked.
+            if response=$(gh api -X PUT "repos/${REPO}/pulls/${PR}/merge" \
+                -f merge_method=squash -f sha="${HEAD_SHA}" 2>&1); then
+              echo "Merged PR #${PR} on attempt ${attempt}."
+              exit 0
+            fi
+
+            case "$response" in
+              *"Base branch was modified"*)
+                if [[ "$attempt" == 5 ]]; then
+                  break
+                fi
+                delay=$((attempt * 15 + RANDOM % 15))
+                echo "Attempt ${attempt}: base branch moved, retrying in ${delay}s."
+                sleep "$delay"
+                ;;
+              *"Head branch was modified"*)
+                echo "::error::PR #${PR} got a new commit after its checks passed, so it was not merged. The new commit starts a fresh run of this workflow."
+                exit 1
+                ;;
+              *)
+                echo "::error::Merging PR #${PR} failed: ${response}"
+                exit 1
+                ;;
+            esac
+          done
+          echo "::error::PR #${PR} still could not merge after 5 attempts: the base branch kept moving."
+          exit 1
+
+      # Anything other than a failed merge call (e.g. the metadata lookup or a
+      # refused major upgrade) is not retryable: fail the job, as before.
+      - name: Fail if the merge action failed for another reason
+        if: steps.merge.outcome == 'failure' && steps.merge.outputs.merge_status != 'merge_failed'
+        env:
+          MERGE_STATUS: ${{ steps.merge.outputs.merge_status }}
+        run: |
+          echo "::error::The merge action failed (status: ${MERGE_STATUS:-none}). See the 'Merge dependabot PR' step."
+          exit 1
