@@ -9,6 +9,7 @@ Add each change under `## [Unreleased]` in the PR that makes it. Dependency bump
 ### Added
 
 - `dependabot-release`, the weekly release of `dependabot-updates`, to replace the per-repo `dependabot-make-release.yml` copies. It waits for checks with the auto-merge settle loop, can ignore listed checks, merges only the tested commit, and starts the caller's release as a new run on `main` so it uses the merged workflow files.
+- `list-callers.yml` and `scripts/list-callers.sh`, which list every workflow that calls one of these, with its ref, on the wiki's Callers page and in the job summary.
 
 ## [1.0.0] - 2026-12-18
 

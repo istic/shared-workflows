@@ -12,7 +12,7 @@ Reusable GitHub Actions workflows (`workflow_call`) shared across the `istic` re
 | [`auto-merge-dependabot.yml`](#auto-merge-dependabot) | Merge Dependabot PRs once their checks pass |
 | [`auto-manage-artifacts.yml`](#auto-manage-artifacts) | Delete workflow artifacts older than 7 days |
 
-`lint-actions.yml` and `release.yml` are not reusable: one runs actionlint on this repo's own workflows, the other [cuts a release](#cutting-a-release).
+`lint-actions.yml`, `release.yml` and `list-callers.yml` are not reusable: they run actionlint on this repo's own workflows, [cut a release](#cutting-a-release), and [list the callers](#callers).
 
 ## Using a workflow
 
@@ -57,7 +57,7 @@ A new workflow or a new optional input is **minor**. Fixes, documentation and De
 2. In a release PR, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and merge it.
 3. Run **[Release] Tag a version** (`release.yml`) from the Actions tab with the bump type, or `gh workflow run release.yml -f version_bump=minor`. It works out the next version from the latest `vX.Y.Z` tag, fails if `CHANGELOG.md` on `main` has no section for it, then tags `main`, force-moves `vX` to the same commit, and publishes a GitHub release with that section as its notes.
 
-For a major release, update the callers to `@v<new>` afterwards. Dependabot (`github-actions`) in a caller should also open these PRs. Don't add a tag ruleset that blocks updating `v*` tags, or the major tag can't move.
+Before a major release, check the [Callers](#callers) page for who it affects. Afterwards, update the callers to `@v<new>` afterwards. Dependabot (`github-actions`) in a caller should also open these PRs. Don't add a tag ruleset that blocks updating `v*` tags, or the major tag can't move.
 
 ## laravel-tests
 
@@ -284,6 +284,12 @@ jobs:
 ## auto-manage-artifacts
 
 Deletes workflow artifacts in the calling repo that are more than 7 days old. No inputs or secrets; typically called on a `schedule`. It declares no permissions of its own, so the caller must grant `actions: write`.
+
+## Callers
+
+The wiki's [Callers](https://github.com/istic/shared-workflows/wiki/Callers) page lists every workflow that calls one of these, with the ref it pins, so a repo still on `@main` or one a major release would break is easy to find. `list-callers.yml` rebuilds it every Monday (or run **[Callers] Update the Callers wiki page** by hand), from `scripts/list-callers.sh`. It reads `.github/workflows/` on the default branch of every non-archived, non-fork repo owned by `istic` and `aquarion` (the `OWNERS` variable in the workflow), and also writes the list to the run's job summary. The wiki is public, so the page names private repos too.
+
+It uses this repo's `REBASE_TOKEN` secret, the same PAT the Dependabot callers use, because `github.token` can only read this one. That token must be able to read every repo of both owners, private ones included (a classic token with the `repo` scope does this), and it also pushes the page, so it needs Contents write on this repo. GitHub only creates a wiki's git repository once it has a page, so create any page in the Wiki tab before the first run. The run fails without publishing anything if any repo can't be read, so the page is never a partial list. To list callers locally, `GH_TOKEN=... scripts/list-callers.sh istic aquarion`.
 
 ## create-standard-rulesets
 
