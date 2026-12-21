@@ -15,7 +15,7 @@ on:
         default: ""
     secrets:
       REBASE_TOKEN:
-        description: "PAT used to push to branches protected by rulesets. Falls back to github.token if not provided."
+        description: "PAT that pushes dependabot-updates and opens its PR. Required: a push made with github.token triggers no other workflows (CI on dependabot-updates), and can't push to branches protected by rulesets."
         required: false
 
 jobs:
@@ -26,16 +26,26 @@ jobs:
       pull-requests: write
 
     steps:
+      # Fail loudly rather than fall back to github.token: its pushes trigger no
+      # CI on dependabot-updates, so the Monday release would find no results.
+      - name: Require REBASE_TOKEN
+        env:
+          HAS_TOKEN: ${{ secrets.REBASE_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" != "true" ]]; then
+            echo "::error title=REBASE_TOKEN is missing::REBASE_TOKEN is empty, so dependabot-updates is not being updated. Add a PAT as the REBASE_TOKEN Actions secret and pass it to this workflow under secrets."
+            exit 1
+          fi
+
       - name: Validate token
         env:
-          TOKEN: ${{ secrets.REBASE_TOKEN || github.token }}
-          TOKEN_SOURCE: ${{ secrets.REBASE_TOKEN != '' && 'REBASE_TOKEN' || 'the github.token fallback (REBASE_TOKEN was not set)' }}
+          TOKEN: ${{ secrets.REBASE_TOKEN }}
         run: |
           status=$(curl -s -o /tmp/resp.json -w "%{http_code}" \
             -H "Authorization: Bearer $TOKEN" \
             "https://api.github.com/repos/${{ github.repository }}")
           if [ "$status" != "200" ]; then
-            echo "::error::Token rejected by GitHub API (HTTP $status) — ${TOKEN_SOURCE} is invalid, expired, or lacks access to this repo."
+            echo "::error::Token rejected by GitHub API (HTTP $status): REBASE_TOKEN is invalid, expired, or lacks access to this repo."
             cat /tmp/resp.json
             exit 1
           fi
@@ -43,7 +53,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          token: ${{ secrets.REBASE_TOKEN || github.token }}
+          token: ${{ secrets.REBASE_TOKEN }}
 
       - name: Configure git
         run: |
@@ -96,7 +106,7 @@ jobs:
 
       - name: Merge main into dependabot-updates
         env:
-          GH_TOKEN: ${{ secrets.REBASE_TOKEN || github.token }}
+          GH_TOKEN: ${{ secrets.REBASE_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -135,7 +145,10 @@ jobs:
                   ;;
                 composer.lock)
                   rm -f "$path"
-                  (cd "$dir" && composer update --no-interaction --no-install --no-scripts && composer validate --no-check-publish) || return 1
+                  # The runner lacks many PHP extensions the project needs at
+                  # runtime (ext-intl, ext-redis...). Resolving the lockfile
+                  # doesn't load them, so don't let their absence block it.
+                  (cd "$dir" && composer update --no-interaction --no-install --no-scripts --ignore-platform-req='ext-*' && composer validate --no-check-publish) || return 1
                   ;;
                 package-lock.json)
                   rm -f "$path"
@@ -215,7 +228,7 @@ jobs:
 
       - name: Open PR if one doesn't exist
         env:
-          GH_TOKEN: ${{ secrets.REBASE_TOKEN || github.token }}
+          GH_TOKEN: ${{ secrets.REBASE_TOKEN }}
         run: |
           if git diff --quiet origin/main dependabot-updates; then
             echo "dependabot-updates is identical to main, skipping PR creation"

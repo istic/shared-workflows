@@ -11,6 +11,15 @@ Add each change under `## [Unreleased]` in the PR that makes it. Dependency bump
 - `dependabot-release`, the weekly release of `dependabot-updates`, to replace the per-repo `dependabot-make-release.yml` copies. It waits for checks with the auto-merge settle loop, can ignore listed checks, merges only the tested commit, and starts the caller's release as a new run on `main` so it uses the merged workflow files.
 - `list-callers.yml` and `scripts/list-callers.sh`, which list every workflow that calls one of these, with its ref, on the wiki's Callers page and in the job summary.
 
+### Changed
+
+- `auto-rebase-dependabot` now fails with "REBASE_TOKEN is missing" when no `REBASE_TOKEN` is passed, instead of silently falling back to `github.token`, whose pushes trigger no CI.
+
+### Fixed
+
+- `auto-merge-dependabot` no longer loses merge races. Merges into the same base branch are queued one at a time, and a merge that still fails with "Base branch was modified" is retried up to 5 times. The merge is now done by the workflow itself, pinned to the commit the run was started for; `fastify/github-action-merge-dependabot` only verifies and approves (`approve-only`), and any error from it stops the merge.
+- `auto-rebase-dependabot` regenerates `composer.lock` with `--ignore-platform-req='ext-*'`, so PHP extensions missing from the runner no longer block a lockfile-only conflict.
+
 ## [1.0.0] - 2026-12-18
 
 The first versioned release. Callers can pin `@v1` instead of `@main`; nothing else changes.

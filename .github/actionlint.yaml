@@ -3,3 +3,6 @@ paths:
     ignore:
       # fromJson() matrix values have no statically-known type; suppress false positive
       - "property \".php-version.\" is not defined in object type"
+      # actionlint 1.7.12 (latest) doesn't know concurrency's `queue` key, which
+      # GitHub added in May 2026. Drop this once actionlint supports it.
+      - "unexpected key \"queue\" for \"concurrency\" section"

@@ -22,6 +22,16 @@ jobs:
     # branch" they become the actor, and the PR should still be merged.
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    # One merge at a time per base branch in this repo. Several Dependabot PRs
+    # usually open together; merged in parallel, every merge after the first
+    # fails with "Base branch was modified". Concurrency groups are already
+    # scoped to the repository. queue: max keeps every waiting run (up to 100):
+    # the default queue keeps only the newest pending run and cancels the rest,
+    # which would silently drop merges.
+    concurrency:
+      group: auto-merge-dependabot-${{ github.event.pull_request.base.ref }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       pull-requests: write
       contents: write
@@ -123,9 +133,69 @@ jobs:
           echo "::error::Not merging PR #${PR}: checks were still pending after 15 minutes."
           exit 1
 
-      - name: Merge dependabot PR
+      # The action verifies the PR (Dependabot-only commits, signed commits,
+      # exclusions) and approves it. It doesn't merge: its merge isn't pinned
+      # to a commit and has no retry, so the next step merges. Any error,
+      # including one before verification finished, sets merge_failed and
+      # fails this step, so nothing is merged unverified.
+      - name: Verify and approve dependabot PR
+        id: verify
         uses: fastify/github-action-merge-dependabot@v3
         with:
           github-token: ${{ secrets.MERGE_TOKEN }}
-          merge-method: squash
-          use-github-auto-merge: false
+          approve-only: true
+
+      # Runs only once the action approved the PR, so every verification
+      # passed. The concurrency group stops this workflow racing itself, but a
+      # person, another workflow or a Dependabot PR on another base can still
+      # move the base, so "Base branch was modified" is retried.
+      - name: Merge dependabot PR
+        if: steps.verify.outputs.merge_status == 'approved'
+        env:
+          GH_TOKEN: ${{ secrets.MERGE_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          # The head this run was started for. A later push starts its own
+          # run, and the sha pin below makes this one refuse to merge it.
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            state=$(gh api "repos/${REPO}/pulls/${PR}" --jq 'if .merged then "merged" else .state end')
+            case "$state" in
+              merged)
+                echo "PR #${PR} is already merged."
+                exit 0
+                ;;
+              closed)
+                echo "::error::PR #${PR} was closed without merging; not merging."
+                exit 1
+                ;;
+            esac
+
+            if response=$(gh api -X PUT "repos/${REPO}/pulls/${PR}/merge" \
+                -f merge_method=squash -f sha="${HEAD_SHA}" 2>&1); then
+              echo "Merged PR #${PR} on attempt ${attempt}."
+              exit 0
+            fi
+
+            case "$response" in
+              *"Base branch was modified"*)
+                if [[ "$attempt" == 5 ]]; then
+                  break
+                fi
+                delay=$((attempt * 15 + RANDOM % 15))
+                echo "Attempt ${attempt}: base branch moved, retrying in ${delay}s."
+                sleep "$delay"
+                ;;
+              *"Head branch was modified"*)
+                echo "::error::PR #${PR} has a newer commit than the one this run checked, so it was not merged. That commit gets its own run of this workflow."
+                exit 1
+                ;;
+              *)
+                echo "::error::Merging PR #${PR} failed: ${response}"
+                exit 1
+                ;;
+            esac
+          done
+          echo "::error::PR #${PR} still could not merge after 5 attempts: the base branch kept moving."
+          exit 1
