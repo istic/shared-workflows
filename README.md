@@ -234,7 +234,7 @@ Checks are waited on with the same loop as `auto-merge-dependabot` (all passed o
 | `ignore_checks` | `""` | Check names to ignore on the aggregate PR, one per line. |
 | `check_timeout_minutes` | `30` | |
 | `merge_method` | `merge` | `merge` keeps each bump as its own commit on `main`. |
-| `wait_for_release` | `true` | Follow the release run, so this run fails when the release does. |
+| `wait_for_release` | `true` | Follow the release run, so this run fails when the release does, or when its run can't be found. |
 | `php_version`, `node_version` | `""` | Passed to `auto-rebase-dependabot`. |
 
 | Secret | Notes |
@@ -260,6 +260,11 @@ on:
         type: choice
         default: patch
         options: [patch, minor, major]
+
+# One run at a time: a manual run during the scheduled one waits for it.
+concurrency:
+  group: dependabot-make-release
+  cancel-in-progress: false
 
 permissions:
   contents: read

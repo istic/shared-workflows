@@ -264,6 +264,11 @@ jobs:
     if: |
       !failure() && !cancelled() &&
       (needs.merge.outputs.merged == 'true' || github.event_name == 'workflow_dispatch')
+    # One release at a time, so two runs can't follow each other's release.
+    # Callers should also set a workflow-level group (see the README).
+    concurrency:
+      group: dependabot-release-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       # workflow_dispatch is one of the few events github.token may trigger.
@@ -276,22 +281,32 @@ jobs:
           REPO: ${{ github.repository }}
           RELEASE_WORKFLOW: ${{ inputs.release_workflow }}
           VERSION_BUMP: ${{ inputs.version_bump }}
+          WAIT_FOR_RELEASE: ${{ inputs.wait_for_release }}
         run: |
           set -euo pipefail
-          started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          list_runs() {
+            gh run list -R "$REPO" --workflow "$RELEASE_WORKFLOW" --event workflow_dispatch --branch main \
+              --json databaseId,createdAt -L 20 "$@"
+          }
+          # gh workflow run doesn't return the run it created. Note the runs
+          # that already exist, then take the oldest new one created since a
+          # little before the dispatch (allowing for clock differences).
+          known=$(list_runs --jq '[.[].databaseId]')
+          since=$(date -u -d '-30 seconds' +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run "$RELEASE_WORKFLOW" -R "$REPO" --ref main -f "version_bump=${VERSION_BUMP}"
           echo "Started ${RELEASE_WORKFLOW} on main (${VERSION_BUMP})"
-          # gh workflow run doesn't return the run it created; find it.
           run_id=""
-          for _ in $(seq 1 12); do
+          for _ in $(seq 1 24); do  # 24 x 5s = 2 minutes
             sleep 5
-            run_id=$(gh run list -R "$REPO" --workflow "$RELEASE_WORKFLOW" --event workflow_dispatch --branch main \
-              --json databaseId,createdAt -L 10 \
-              --jq "[.[] | select(.createdAt >= \"${started_at}\")] | sort_by(.createdAt) | .[0].databaseId // empty")
+            run_id=$(list_runs --jq "[.[] | select(.createdAt >= \"${since}\") | select(.databaseId as \$id | ${known} | index(\$id) | not)] | sort_by(.createdAt) | .[0].databaseId // empty")
             [[ -n "$run_id" ]] && break
           done
           if [[ -z "$run_id" ]]; then
-            echo "::warning::Started ${RELEASE_WORKFLOW} but couldn't find its run to follow."
+            if [[ "$WAIT_FOR_RELEASE" == "true" ]]; then
+              echo "::error::Started ${RELEASE_WORKFLOW} but couldn't find its run within 2 minutes, so can't confirm the release. Check the repo's Actions tab."
+              exit 1
+            fi
+            echo "::warning::Started ${RELEASE_WORKFLOW} but couldn't find its run."
           else
             echo "Release run: ${GITHUB_SERVER_URL}/${REPO}/actions/runs/${run_id}"
           fi
