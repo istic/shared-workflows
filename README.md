@@ -167,11 +167,11 @@ Needs `contents: write` and `pull-requests: write`.
 
 ## auto-merge-dependabot
 
-Runs only on PRs opened by Dependabot. Waits up to 15 minutes for every other check on the PR to finish (the all-passed state must hold on two polls 30 seconds apart, so a workflow that starts late isn't missed), then squash-merges it directly using [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot), but only if all of them passed or were skipped. If any check failed, was cancelled or is still pending after 15 minutes, the job fails and the PR is left open. "Every other check" includes checks from other workflows, such as a Claude review, not only tests.
+Runs only on PRs opened by Dependabot. Waits up to 15 minutes for every other check on the PR to finish (the all-passed state must hold on two polls 30 seconds apart, so a workflow that starts late isn't missed), then squash-merges it directly, but only if all of them passed or were skipped. [`fastify/github-action-merge-dependabot`](https://github.com/fastify/github-action-merge-dependabot) (in `approve-only` mode) first verifies that every commit is a signed Dependabot commit and approves the PR; if it fails for any reason, nothing is merged. If any check failed, was cancelled or is still pending after 15 minutes, the job fails and the PR is left open. "Every other check" includes checks from other workflows, such as a Claude review, not only tests.
 
 It doesn't use GitHub's native auto-merge, which needs required status checks, and rulesets aren't available on private repos in a free organisation.
 
-Merges into the same base branch run one at a time (a `concurrency` group with `queue: max`, so up to 100 runs wait rather than being cancelled). If the base branch still moves between the check and the merge, for example because someone pushed to it, the merge is retried up to 5 times with a growing delay. The merge is pinned to the commit whose checks passed, so a commit pushed while the job waited is never merged unchecked; it gets its own run.
+Merges into the same base branch run one at a time (a `concurrency` group with `queue: max`, so up to 100 runs wait rather than being cancelled). If the base branch still moves between the check and the merge, for example because someone pushed to it, the merge is retried up to 5 times with a growing delay. Every merge attempt is pinned to the commit the run was started for, so a commit pushed while the job waited is never merged by this run; it gets its own.
 
 | Secret | Notes |
 | --- | --- |

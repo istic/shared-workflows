@@ -16,7 +16,7 @@ Add each change under `## [Unreleased]` in the PR that makes it. Dependency bump
 
 ### Fixed
 
-- `auto-merge-dependabot` no longer loses merge races. Merges into the same base branch are queued one at a time, and a merge that still fails with "Base branch was modified" is retried up to 5 times. A retried merge is pinned to the commit whose checks passed.
+- `auto-merge-dependabot` no longer loses merge races. Merges into the same base branch are queued one at a time, and a merge that still fails with "Base branch was modified" is retried up to 5 times. The merge is now done by the workflow itself, pinned to the commit the run was started for; `fastify/github-action-merge-dependabot` only verifies and approves (`approve-only`), and any error from it stops the merge.
 - `auto-rebase-dependabot` regenerates `composer.lock` with `--ignore-platform-req='ext-*'`, so PHP extensions missing from the runner no longer block a lockfile-only conflict.
 
 ## [1.0.0] - 2026-12-18
