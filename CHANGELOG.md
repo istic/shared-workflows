@@ -6,14 +6,18 @@ Add each change under `## [Unreleased]` in the PR that makes it. Dependency bump
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- `auto-merge-dependabot` no longer loses merge races. Merges into the same base branch are queued one at a time, and a merge that still fails with "Base branch was modified" is retried up to 5 times. A retried merge is pinned to the commit whose checks passed.
-- `auto-rebase-dependabot` regenerates `composer.lock` with `--ignore-platform-req='ext-*'`, so PHP extensions missing from the runner no longer block a lockfile-only conflict.
+- `list-callers.yml` and `scripts/list-callers.sh`, which list every workflow that calls one of these, with its ref, on the wiki's Callers page and in the job summary.
 
 ### Changed
 
 - `auto-rebase-dependabot` now fails with "REBASE_TOKEN is missing" when no `REBASE_TOKEN` is passed, instead of silently falling back to `github.token`, whose pushes trigger no CI.
+
+### Fixed
+
+- `auto-merge-dependabot` no longer loses merge races. Merges into the same base branch are queued one at a time, and a merge that still fails with "Base branch was modified" is retried up to 5 times. A retried merge is pinned to the commit whose checks passed.
+- `auto-rebase-dependabot` regenerates `composer.lock` with `--ignore-platform-req='ext-*'`, so PHP extensions missing from the runner no longer block a lockfile-only conflict.
 
 ## [1.0.0] - 2026-12-18
 
