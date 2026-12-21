@@ -1,0 +1,24 @@
+name: "[Debug] REBASE_TOKEN diagnosis"
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect token (no value printed)
+        env:
+          T: ${{ secrets.REBASE_TOKEN }}
+        run: |
+          echo "length=${#T}"
+          case "$T" in ghp_*) echo "type=classic";; github_pat_*) echo "type=fine-grained";; ghs_*) echo "type=app-installation";; gho_*) echo "type=oauth";; *) echo "type=unknown-prefix";; esac
+          printf '%s' "$T" | grep -q '[[:space:]]' && echo "contains whitespace=yes" || echo "contains whitespace=no"
+          for u in user orgs/istic repos/istic/shared-workflows repos/istic/wereabouts users/istic/repos; do
+            b=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $T" "https://api.github.com/$u")
+            t=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token $T" "https://api.github.com/$u")
+            echo "$u bearer=$b token=$t"
+          done
+          gh --version | head -1
+          GH_TOKEN="$T" gh api user --jq .login > /dev/null && echo "gh api user ok" || echo "gh api user failed"
+          GH_TOKEN="$T" gh api orgs/istic --silent && echo "gh orgs ok" || echo "gh orgs failed"
