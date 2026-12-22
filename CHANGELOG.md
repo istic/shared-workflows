@@ -8,7 +8,7 @@ Add each change under `## [Unreleased]` in the PR that makes it. Dependency bump
 
 ### Fixed
 
-- `auto-merge-dependabot` stops as soon as its PR gets a newer commit. Before, it waited 15 minutes for the newer commit's own run, which was queued behind it, and held up every other Dependabot PR on that branch.
+- `auto-merge-dependabot` stops once its PR has a newer commit (seen on two polls, 30 seconds apart). Before, it waited 15 minutes for the newer commit's own run, which was queued behind it, and held up every other Dependabot PR on that branch.
 
 ## [1.1.0] - 2026-12-21
 

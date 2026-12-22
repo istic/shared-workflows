@@ -171,7 +171,7 @@ Runs only on PRs opened by Dependabot. Waits up to 15 minutes for every other ch
 
 It doesn't use GitHub's native auto-merge, which needs required status checks, and rulesets aren't available on private repos in a free organisation.
 
-Merges into the same base branch run one at a time (a `concurrency` group with `queue: max`, so up to 100 runs wait rather than being cancelled). If the base branch still moves between the check and the merge, for example because someone pushed to it, the merge is retried up to 5 times with a growing delay. Every merge attempt is pinned to the commit the run was started for, so a commit pushed while the job waited is never merged by this run; it gets its own.
+Merges into the same base branch run one at a time (a `concurrency` group with `queue: max`, so up to 100 runs wait rather than being cancelled). If the base branch still moves between the check and the merge, for example because someone pushed to it, the merge is retried up to 5 times with a growing delay. Every merge attempt is pinned to the commit the run was started for, so a commit pushed while the job waited is never merged by this run; it gets its own. A run whose PR has a newer commit stops waiting, so that the newer commit's run, queued behind it, can start.
 
 | Secret | Notes |
 | --- | --- |
