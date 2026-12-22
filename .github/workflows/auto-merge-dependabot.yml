@@ -75,6 +75,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           SELF_JOB: ${{ github.job }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # Fail loudly if gh can't even reach the PR (auth/permissions/API
           # issues), rather than deciding with no information about checks.
@@ -98,7 +99,28 @@ jobs:
           others='[.[] | select(((.link // "") | contains($run)) and (.name == $job or (.name | endswith(" / " + $job))) | not)]'
           echo "Waiting up to 15 minutes for checks on PR #${PR}..."
           passed_total=""  # check count at the previous all-passed poll
+          newer_head=""    # head at the previous poll, if it wasn't HEAD_SHA
           for _ in $(seq 1 30); do  # 30 x 30s = 15 minutes
+            # Stop once the PR has a newer commit (Dependabot rebases its other
+            # PRs after each merge). That commit's own run is queued behind this
+            # one, so its check stays pending until this run ends: waiting for
+            # it would always time out, and hold up every other queued PR. The
+            # merge below is pinned to HEAD_SHA, so this run couldn't merge the
+            # newer commit anyway. Needs two polls in a row, as one out-of-date
+            # answer from the API must not stop the newest commit's only run.
+            head=$(gh api "repos/${REPO}/pulls/${PR}" --jq .head.sha) || head=""
+            if [[ -n "$head" && "$head" != "$HEAD_SHA" ]]; then
+              if [[ "$newer_head" == "$head" ]]; then
+                echo "::error::PR #${PR} has a newer commit than the one this run started for. That commit gets its own run of this workflow."
+                exit 1
+              fi
+              echo "PR #${PR} seems to have a newer commit; confirming"
+              newer_head="$head"
+              passed_total=""
+              sleep 30
+              continue
+            fi
+            newer_head=""
             # gh exits non-zero while checks are pending/failing; validate the JSON instead.
             checks=$(gh pr checks "${PR}" -R "${REPO}" --json name,bucket,link) || true
             if ! summary=$(jq -er --arg run "/actions/runs/${RUN_ID}/" --arg job "${SELF_JOB}" \

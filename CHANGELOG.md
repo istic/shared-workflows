@@ -4,6 +4,12 @@ All notable changes to the shared workflows. The format follows [Keep a Changelo
 
 Add each change under `## [Unreleased]` in the PR that makes it. Dependency bumps from Dependabot are only counted, as `Dependency updates (N)`.
 
+## [Unreleased]
+
+### Fixed
+
+- `auto-merge-dependabot` stops once its PR has a newer commit (seen on two polls, 30 seconds apart). Before, it waited 15 minutes for the newer commit's own run, which was queued behind it, and held up every other Dependabot PR on that branch.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added
