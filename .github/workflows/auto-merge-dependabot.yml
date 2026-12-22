@@ -75,6 +75,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           SELF_JOB: ${{ github.job }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # Fail loudly if gh can't even reach the PR (auth/permissions/API
           # issues), rather than deciding with no information about checks.
@@ -99,6 +100,15 @@ jobs:
           echo "Waiting up to 15 minutes for checks on PR #${PR}..."
           passed_total=""  # check count at the previous all-passed poll
           for _ in $(seq 1 30); do  # 30 x 30s = 15 minutes
+            # Stop once the PR has a newer commit (Dependabot rebases its other
+            # PRs after each merge). That commit's own run is queued behind this
+            # one, so its check stays pending until this run ends: waiting for
+            # it would always time out, and hold up every other queued PR.
+            head=$(gh api "repos/${REPO}/pulls/${PR}" --jq .head.sha) || head=""
+            if [[ -n "$head" && "$head" != "$HEAD_SHA" ]]; then
+              echo "::error::PR #${PR} has a newer commit than the one this run started for. That commit gets its own run of this workflow."
+              exit 1
+            fi
             # gh exits non-zero while checks are pending/failing; validate the JSON instead.
             checks=$(gh pr checks "${PR}" -R "${REPO}" --json name,bucket,link) || true
             if ! summary=$(jq -er --arg run "/actions/runs/${RUN_ID}/" --arg job "${SELF_JOB}" \
